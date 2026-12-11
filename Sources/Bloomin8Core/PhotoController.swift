@@ -696,13 +696,24 @@ public final class PhotoController: ObservableObject {
         }
     }
 
+    /// If the frame doesn't answer quickly, wakes it over Bluetooth and waits
+    /// until it does. Does nothing when there's no Bluetooth name to wake;
+    /// the request that follows reports its own error.
+    private func wakeIfAsleep() async {
+        guard !settings.bleDeviceName.isEmpty, !(await client.isAwake(ip: settings.deviceIP)) else { return }
+        statusText = "Frame is asleep — waking it over Bluetooth…"
+        guard await bleWaker.wake(deviceName: settings.bleDeviceName) else { return }
+        statusText = "Waiting for the frame to come online…"
+        _ = await waitUntilReachable()
+    }
+
     private func waitUntilReachable(maxWait: TimeInterval = 45) async -> Bool {
         let deadline = Date().addingTimeInterval(maxWait)
         while Date() < deadline {
-            if (try? await client.fetchDeviceInfo(ip: settings.deviceIP)) != nil {
+            if await client.isAwake(ip: settings.deviceIP, timeout: 3) {
                 return true
             }
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         return false
     }
@@ -1950,6 +1961,11 @@ public final class PhotoController: ObservableObject {
             let gallery = candidate.gallery
             let sourceBase = sanitizeFilenameComponent(candidate.fileURL.deletingPathExtension().lastPathComponent)
             let fileSizeKB = Int(candidate.jpegData.count / 1024)
+            // Wake a sleeping frame before anything else. Letting the upload
+            // discover it instead meant waiting out long upload timeouts and
+            // retries first.
+            statusText = "Checking the frame is awake…"
+            await wakeIfAsleep()
             // A candidate with a `sourceKey` gets a deterministic name (same
             // photo + same render settings = same filename) instead of a
             // timestamp, so sending it again finds the copy already on the
@@ -2065,6 +2081,11 @@ public final class PhotoController: ObservableObject {
                 if mayHaveLanded { await ensureDisplayed(path: stored) }
                 return stored
             } catch {
+                // Couldn't even connect: nothing was sent and retrying is
+                // pointless until it's woken, so hand straight back.
+                if let code = (error as? URLError)?.code, [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet].contains(code) {
+                    throw error
+                }
                 lastError = error
                 mayHaveLanded = true
                 uploadsNeedingCheck.insert(path)

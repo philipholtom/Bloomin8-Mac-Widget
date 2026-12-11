@@ -150,6 +150,16 @@ public final class BloominClient {
         return "http://\(ip.trimmingCharacters(in: .whitespaces))"
     }
 
+    /// A quick "is it awake?" check with a short timeout, so a sleeping frame
+    /// is noticed in seconds rather than after an upload has timed out.
+    public func isAwake(ip: String, timeout: TimeInterval = 4) async -> Bool {
+        guard let base = try? baseURL(ip: ip), let url = URL(string: base + "/deviceInfo") else { return false }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        guard let (_, response) = try? await session.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200
+    }
+
     public func fetchDeviceInfo(ip: String) async throws -> DeviceInfo {
         let url = try URL(string: baseURL(ip: ip) + "/deviceInfo")!
         let (data, response) = try await session.data(from: url)
