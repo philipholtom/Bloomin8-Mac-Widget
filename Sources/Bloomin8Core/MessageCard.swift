@@ -26,6 +26,8 @@ public struct CardContent: Equatable {
     }
 
     public var kind: Kind = .message
+    /// Colours, fonts and decoration.
+    public var style = CardStyle()
     /// Small heading at the top (optional for a message).
     public var title = ""
     /// The message itself.
@@ -118,79 +120,158 @@ public enum QRCode {
     }
 }
 
-/// Draws a `CardContent` as a picture for the frame: black on white, which
-/// the e-ink panel shows most crisply. Portrait stacks the parts; landscape
-/// puts the code on the left and the words on the right.
+/// Draws a `CardContent` as a picture for the frame, in its `CardStyle`.
+/// Portrait stacks the parts; landscape puts a code on the left and the
+/// words on the right. A QR code is always black on white so it scans.
 public enum CardRenderer {
-    private static let ink = NSColor.black
-    private static let soft = NSColor(white: 0.35, alpha: 1)
-    private static let accent = NSColor(red: 0.72, green: 0.1, blue: 0.08, alpha: 1)
-
     public static func render(_ content: CardContent, width: Int, height: Int) -> NSImage? {
         ImageCanvas.render(width: width, height: height) {
-            NSColor.white.setFill()
+            let style = content.style
+            style.background.nsColor.setFill()
             NSRect(x: 0, y: 0, width: width, height: height).fill()
             let canvas = CGSize(width: width, height: height)
+            let inset = drawBorder(style, canvas: canvas)
             switch content.kind {
-            case .message: drawMessage(content, canvas: canvas)
-            case .wifi, .qr: drawCode(content, canvas: canvas)
+            case .message: drawMessage(content, style: style, canvas: canvas, inset: inset)
+            case .wifi, .qr: drawCode(content, style: style, canvas: canvas, inset: inset)
             }
         }
     }
 
+    // MARK: - Border
+
+    /// Draws the border and returns how far in from the edges (top and sides)
+    /// the words should stay.
+    private static func drawBorder(_ style: CardStyle, canvas: CGSize) -> CGFloat {
+        let accent = style.accent.nsColor
+        let gap = min(canvas.width, canvas.height) * 0.035
+        switch style.border {
+        case .none:
+            return 0
+        case .thin:
+            stroke(accent, rect: CGRect(origin: .zero, size: canvas).insetBy(dx: gap, dy: gap), width: 6)
+            return gap + 6 + gap * 0.4
+        case .thick:
+            stroke(accent, rect: CGRect(origin: .zero, size: canvas).insetBy(dx: gap, dy: gap), width: 22)
+            return gap + 22 + gap * 0.4
+        case .double:
+            stroke(accent, rect: CGRect(origin: .zero, size: canvas).insetBy(dx: gap, dy: gap), width: 8)
+            stroke(accent, rect: CGRect(origin: .zero, size: canvas).insetBy(dx: gap + 20, dy: gap + 20), width: 8)
+            return gap + 28 + gap * 0.4
+        case .bars:
+            let bar = canvas.height * 0.045
+            accent.setFill()
+            NSRect(x: 0, y: 0, width: canvas.width, height: bar).fill()
+            NSRect(x: 0, y: canvas.height - bar, width: canvas.width, height: bar).fill()
+            return bar + gap * 0.6
+        }
+    }
+
+    /// A square-cornered outline drawn inside `rect`.
+    private static func stroke(_ color: NSColor, rect: CGRect, width: CGFloat) {
+        color.setFill()
+        NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: width).fill()
+        NSRect(x: rect.minX, y: rect.maxY - width, width: rect.width, height: width).fill()
+        NSRect(x: rect.minX, y: rect.minY, width: width, height: rect.height).fill()
+        NSRect(x: rect.maxX - width, y: rect.minY, width: width, height: rect.height).fill()
+    }
+
     // MARK: - Message
 
-    private static func drawMessage(_ content: CardContent, canvas: CGSize) {
-        let margin = canvas.width * 0.08
-        var top = margin
-        var bottom = canvas.height - margin
+    private static func drawMessage(_ content: CardContent, style: CardStyle, canvas: CGSize, inset: CGFloat) {
+        let margin = canvas.width * 0.08 + inset
+        let area = CGRect(x: margin, y: 0, width: canvas.width - margin * 2, height: canvas.height)
+        var top = max(margin, inset + canvas.width * 0.04)
+        var bottom = canvas.height - max(margin, inset + canvas.width * 0.04)
+        let headingFont = (style.headingFont ?? style.bodyFont)
         let titleText = content.title.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if style.quoteMark {
+            let size = canvas.width * 0.3
+            drawLines(["\u{201C}"], font: CardStyle.FontChoice.georgia.font(size: size, bold: true), color: style.accent.nsColor,
+                      in: area, align: style.alignment, top: top - size * 0.12, lineHeight: size * 0.7)
+            top += size * 0.5
+        }
         if !titleText.isEmpty {
             let size = canvas.width * 0.05
-            drawLines([titleText.uppercased()], font: font(size, bold: true), color: accent, centerX: canvas.width / 2, top: top, lineHeight: size * 1.3)
-            top += size * 1.3 + margin * 0.5
+            let shown = style.uppercaseHeading ? titleText.uppercased() : titleText
+            drawFittedLine(shown, font: headingFont.font(size: size, bold: true), color: style.accent.nsColor,
+                           in: area, align: style.alignment, top: top, lineHeight: size * 1.3)
+            top += size * 1.3 + margin * 0.3
+            if style.divider {
+                drawRule(style, in: area, y: top)
+                top += margin * 0.3
+            }
+        } else if style.divider {
+            drawRule(style, in: area, y: top)
+            top += margin * 0.3
         }
         let footerText = content.footer.trimmingCharacters(in: .whitespacesAndNewlines)
         if !footerText.isEmpty {
             let size = canvas.width * 0.04
             bottom -= size * 1.3
-            drawLines([footerText], font: font(size), color: soft, centerX: canvas.width / 2, top: bottom, lineHeight: size * 1.3)
+            drawFittedLine(footerText, font: style.bodyFont.font(size: size, bold: false, italic: style.italic), color: style.softColour,
+                           in: area, align: style.alignment, top: bottom, lineHeight: size * 1.3)
             bottom -= margin * 0.5
         }
         let body = content.body.trimmingCharacters(in: .whitespacesAndNewlines)
         // Keeps the writer's own line breaks, fitting each paragraph's wrap to the width.
-        let fit = fittingBody(body, maxWidth: canvas.width - margin * 2, maxHeight: bottom - top, upper: canvas.width * 0.2)
+        let fit = fittingBody(body, style: style, maxWidth: area.width, maxHeight: bottom - top, upper: canvas.width * 0.2)
         let blockHeight = CGFloat(fit.lines.count) * fit.lineHeight
-        drawLines(fit.lines, font: fit.font, color: ink, centerX: canvas.width / 2,
-                  top: top + max(0, (bottom - top - blockHeight) / 2), lineHeight: fit.lineHeight)
+        let startY: CGFloat
+        switch style.vertical {
+        case .top: startY = top
+        case .middle: startY = top + max(0, (bottom - top - blockHeight) / 2)
+        case .bottom: startY = top + max(0, bottom - top - blockHeight)
+        }
+        drawLines(fit.lines, font: fit.font, color: style.text.nsColor, in: area, align: style.alignment, top: startY, lineHeight: fit.lineHeight)
     }
 
-    /// The biggest font where the wrapped message fits the box.
-    private static func fittingBody(_ text: String, maxWidth: CGFloat, maxHeight: CGFloat, upper: CGFloat) -> (font: NSFont, lines: [String], lineHeight: CGFloat) {
+    /// A short rule in the accent colour, placed to match the alignment.
+    private static func drawRule(_ style: CardStyle, in area: CGRect, y: CGFloat) {
+        let width = area.width * 0.25
+        let x: CGFloat
+        switch style.alignment {
+        case .left: x = area.minX
+        case .centre: x = area.midX - width / 2
+        case .right: x = area.maxX - width
+        }
+        style.accent.nsColor.setFill()
+        NSRect(x: x, y: y, width: width, height: 5).fill()
+    }
+
+    /// The biggest font where the wrapped message fits the box, then scaled by the size setting.
+    private static func fittingBody(_ text: String, style: CardStyle, maxWidth: CGFloat, maxHeight: CGFloat, upper: CGFloat) -> (font: NSFont, lines: [String], lineHeight: CGFloat) {
+        let spacing = style.spacing.factor
         func attempt(_ size: CGFloat) -> (NSFont, [String], CGFloat) {
-            let f = font(size, bold: true)
+            let f = style.bodyFont.font(size: size, bold: style.bold, italic: style.italic)
             let lines = text.components(separatedBy: .newlines).flatMap { paragraph -> [String] in
                 paragraph.trimmingCharacters(in: .whitespaces).isEmpty ? [""] : wrapTextToWidth(paragraph, font: f, maxWidth: maxWidth)
             }
-            return (f, lines, size * 1.25)
+            return (f, lines, size * spacing)
         }
         var size = upper
+        var best: (NSFont, [String], CGFloat)?
         while size > 28 {
             let candidate = attempt(size)
-            if CGFloat(candidate.1.count) * candidate.2 <= maxHeight { return candidate }
+            if CGFloat(candidate.1.count) * candidate.2 <= maxHeight { best = candidate; size = candidate.0.pointSize; break }
             size -= 4
         }
-        return attempt(28)
+        let fitted = best ?? attempt(28)
+        guard style.sizePercent < 99.5 else { return fitted }
+        let scaled = max(20, fitted.0.pointSize * CGFloat(style.sizePercent / 100))
+        return attempt(scaled)
     }
 
     // MARK: - Wi-Fi and link codes
 
-    private static func drawCode(_ content: CardContent, canvas: CGSize) {
+    private static func drawCode(_ content: CardContent, style: CardStyle, canvas: CGSize, inset: CGFloat) {
         let landscape = canvas.width > canvas.height
-        let margin = min(canvas.width, canvas.height) * 0.07
+        let margin = min(canvas.width, canvas.height) * 0.07 + inset
         guard let payload = content.qrPayload, let modules = QRCode.modules(for: payload) else {
-            drawLines(["That's too long for a QR code."], font: font(canvas.width * 0.05, bold: true), color: accent,
-                      centerX: canvas.width / 2, top: canvas.height / 2, lineHeight: canvas.width * 0.07)
+            drawLines(["That's too long for a QR code."], font: style.bodyFont.font(size: canvas.width * 0.05, bold: true), color: style.accent.nsColor,
+                      in: CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height), align: .centre,
+                      top: canvas.height / 2, lineHeight: canvas.width * 0.07)
             return
         }
 
@@ -210,30 +291,34 @@ public enum CardRenderer {
         drawQR(modules, in: codeArea)
 
         // The words: heading, then (portrait) above the code or (landscape) beside it.
+        let headingFont = style.headingFont ?? style.bodyFont
         var lines: [(text: String, font: NSFont, color: NSColor)] = []
         let wide = textArea.width
         let big = min(wide * (landscape ? 0.17 : 0.13), 120)
         let heading = content.title.trimmingCharacters(in: .whitespaces)
+        func shown(_ text: String) -> String { style.uppercaseHeading ? text.uppercased() : text }
         switch content.kind {
         case .wifi:
-            lines.append((heading.isEmpty ? "Wi-Fi" : heading, font(big, bold: true), ink))
-            lines.append((content.wifiName, font(big * 0.55), accent))
+            lines.append((shown(heading.isEmpty ? "Wi-Fi" : heading), headingFont.font(size: big, bold: true), style.text.nsColor))
+            lines.append((content.wifiName, style.bodyFont.font(size: big * 0.55, bold: style.bold, italic: style.italic), style.accent.nsColor))
         default:
-            if !heading.isEmpty { lines.append((heading, font(big, bold: true), ink)) }
+            if !heading.isEmpty { lines.append((shown(heading), headingFont.font(size: big, bold: true), style.text.nsColor)) }
         }
 
         var under: [(text: String, font: NSFont, color: NSColor)] = []
         let small = big * 0.5
+        let bodyFont = style.bodyFont.font(size: small, bold: false, italic: style.italic)
         switch content.kind {
         case .wifi:
-            under.append(("Scan to join", font(small), soft))
+            under.append(("Scan to join", bodyFont, style.softColour))
             if content.showPassword, content.wifiSecurity != .none, !content.wifiPassword.isEmpty {
-                under.append(("Password", font(small * 0.75), soft))
-                under.append((content.wifiPassword, NSFont.monospacedSystemFont(ofSize: small * 1.05, weight: .semibold), ink))
+                under.append(("Password", style.bodyFont.font(size: small * 0.75, bold: false, italic: style.italic), style.softColour))
+                // Always monospaced so look-alike characters can be told apart.
+                under.append((content.wifiPassword, NSFont.monospacedSystemFont(ofSize: small * 1.05, weight: .semibold), style.text.nsColor))
             }
         default:
             let caption = content.caption.trimmingCharacters(in: .whitespacesAndNewlines)
-            under.append((caption.isEmpty ? "Scan me" : caption, font(small), soft))
+            under.append((caption.isEmpty ? "Scan me" : caption, bodyFont, style.softColour))
         }
 
         if landscape {
@@ -243,24 +328,25 @@ public enum CardRenderer {
             let total = heights.reduce(0, +)
             var y = textArea.minY + max(0, (textArea.height - total) / 2)
             for (index, line) in all.enumerated() {
-                drawFitted(line.text, font: line.font, color: line.color, in: textArea, y: y)
+                drawFittedLine(line.text, font: line.font, color: line.color, in: textArea, align: .centre, top: y, lineHeight: heights[index])
                 y += heights[index]
             }
         } else {
             var y = textArea.minY
             for line in lines {
-                drawFitted(line.text, font: line.font, color: line.color, in: textArea, y: y)
+                drawFittedLine(line.text, font: line.font, color: line.color, in: textArea, align: .centre, top: y, lineHeight: line.font.pointSize * 1.3)
                 y += line.font.pointSize * 1.3
             }
             var below = codeArea.maxY + margin * 0.6
             for line in under {
-                drawFitted(line.text, font: line.font, color: line.color, in: textArea, y: below)
+                drawFittedLine(line.text, font: line.font, color: line.color, in: textArea, align: .centre, top: below, lineHeight: line.font.pointSize * 1.3)
                 below += line.font.pointSize * 1.3
             }
         }
     }
 
-    /// Draws the code with square, whole-pixel modules and a quiet border.
+    /// Draws the code black on white, with square, whole-pixel modules and a
+    /// quiet border, whatever the card's colours: it has to scan.
     private static func drawQR(_ modules: CGImage, in area: CGRect) {
         let count = CGFloat(modules.width)
         let border: CGFloat = 4
@@ -279,32 +365,33 @@ public enum CardRenderer {
 
     // MARK: - Text
 
-    private static func font(_ size: CGFloat, bold: Bool = false) -> NSFont {
-        NSFont(name: bold ? "Helvetica-Bold" : "Helvetica", size: size)
-            ?? (bold ? NSFont.boldSystemFont(ofSize: size) : NSFont.systemFont(ofSize: size))
-    }
-
-    /// One line centred in `area`, shrunk until it fits the width.
-    private static func drawFitted(_ text: String, font: NSFont, color: NSColor, in area: CGRect, y: CGFloat) {
+    /// One line placed in `area` by `align`, shrunk until it fits the width.
+    private static func drawFittedLine(_ text: String, font: NSFont, color: NSColor, in area: CGRect, align: CardStyle.Alignment, top: CGFloat, lineHeight: CGFloat) {
         var f = font
         var size = font.pointSize
         while size > 14, (text as NSString).size(withAttributes: [.font: f]).width > area.width {
             size -= 2
             f = NSFont(descriptor: font.fontDescriptor, size: size) ?? f
         }
-        drawLines([text], font: f, color: color, centerX: area.midX, top: y, lineHeight: size * 1.3)
+        drawLines([text], font: f, color: color, in: area, align: align, top: top, lineHeight: max(lineHeight, size * 1.1))
     }
 
-    /// Lines centred on `centerX`, from `top` down (top-left origin, text counter-flipped).
-    private static func drawLines(_ lines: [String], font: NSFont, color: NSColor, centerX: CGFloat, top: CGFloat, lineHeight: CGFloat) {
+    /// Lines placed in `area` by `align`, from `top` down (top-left origin, text counter-flipped).
+    private static func drawLines(_ lines: [String], font: NSFont, color: NSColor, in area: CGRect, align: CardStyle.Alignment, top: CGFloat, lineHeight: CGFloat) {
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
         var y = top
         for line in lines {
             if !line.isEmpty, let context = NSGraphicsContext.current?.cgContext {
                 let text = line as NSString
                 let size = text.size(withAttributes: attrs)
+                let x: CGFloat
+                switch align {
+                case .left: x = area.minX
+                case .centre: x = area.midX - size.width / 2
+                case .right: x = area.maxX - size.width
+                }
                 context.saveGState()
-                context.translateBy(x: centerX - size.width / 2, y: y + (lineHeight + size.height) / 2 - (lineHeight - size.height) / 2)
+                context.translateBy(x: x, y: y + (lineHeight + size.height) / 2 - (lineHeight - size.height) / 2)
                 context.scaleBy(x: 1, y: -1)
                 text.draw(at: .zero, withAttributes: attrs)
                 context.restoreGState()

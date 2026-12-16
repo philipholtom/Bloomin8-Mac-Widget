@@ -10,6 +10,7 @@ struct MessageCardView: View {
     @ObservedObject var controller: PhotoController
 
     @State private var content = CardContent()
+    @State private var showStyle = true
     @State private var preview: NSImage?
     @State private var message: String?
 
@@ -28,6 +29,8 @@ struct MessageCardView: View {
                     case .wifi: wifiFields
                     case .qr: qrFields
                     }
+
+                    DisclosureGroup("Style", isExpanded: $showStyle) { styleControls }
 
                     HStack {
                         Button("Show on Frame") {
@@ -71,6 +74,8 @@ struct MessageCardView: View {
             }
             .frame(maxWidth: .infinity)
         }
+        .onAppear { content.style = settings.cardStyle }
+        .onChange(of: content.style) { settings.cardStyle = $0 }
         .task(id: content) {
             // A beat after the last keystroke, so typing doesn't redraw every letter.
             try? await Task.sleep(nanoseconds: 200_000_000)
@@ -129,6 +134,127 @@ struct MessageCardView: View {
             Text(title).font(.caption).foregroundStyle(.secondary)
             TextField("", text: text, prompt: Text(prompt))
                 .textFieldStyle(.roundedBorder)
+        }
+    }
+
+    // MARK: - Style
+
+    private var styleControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            presetRow
+
+            swatchRow("Background", selection: $content.style.background)
+            swatchRow("Text", selection: $content.style.text)
+            swatchRow("Accent", selection: $content.style.accent)
+            if content.style.hasNoContrast {
+                Label("Text and background are the same colour.", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+
+            fontPicker("Font", selection: Binding(get: { content.style.bodyFont }, set: { content.style.bodyFont = $0 }))
+            Picker("Heading font", selection: $content.style.headingFont) {
+                Text("Same as message").tag(CardStyle.FontChoice?.none)
+                ForEach(availableFonts) { Text($0.title).tag(CardStyle.FontChoice?.some($0)) }
+            }
+            HStack {
+                Toggle("Bold", isOn: $content.style.bold)
+                Toggle("Italic", isOn: $content.style.italic)
+                Toggle("CAPS heading", isOn: $content.style.uppercaseHeading)
+            }
+            .toggleStyle(.checkbox)
+
+            Picker("Align", selection: $content.style.alignment) {
+                Image(systemName: "text.alignleft").tag(CardStyle.Alignment.left)
+                Image(systemName: "text.aligncenter").tag(CardStyle.Alignment.centre)
+                Image(systemName: "text.alignright").tag(CardStyle.Alignment.right)
+            }
+            .pickerStyle(.segmented)
+            .disabled(content.kind != .message)
+            Picker("Position", selection: $content.style.vertical) {
+                Text("Top").tag(CardStyle.Vertical.top)
+                Text("Middle").tag(CardStyle.Vertical.middle)
+                Text("Bottom").tag(CardStyle.Vertical.bottom)
+            }
+            .pickerStyle(.segmented)
+            .disabled(content.kind != .message)
+            HStack {
+                Text("Size").font(.caption).foregroundStyle(.secondary)
+                Slider(value: $content.style.sizePercent, in: 30...100)
+                Text("\(Int(content.style.sizePercent))%").font(.caption).monospacedDigit().frame(width: 40, alignment: .trailing)
+            }
+            .disabled(content.kind != .message)
+            Picker("Line spacing", selection: $content.style.spacing) {
+                ForEach(CardStyle.Spacing.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(content.kind != .message)
+
+            Picker("Border", selection: $content.style.border) {
+                ForEach(CardStyle.Border.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            HStack {
+                Toggle("Quote mark", isOn: $content.style.quoteMark)
+                    .disabled(content.kind != .message)
+                Toggle("Divider line", isOn: $content.style.divider)
+                    .disabled(content.kind != .message)
+            }
+            .toggleStyle(.checkbox)
+
+            Button("Reset Style") { content.style = CardStyle() }
+                .controlSize(.small)
+            Text("A QR code stays black on white so phones can read it. Large coloured backgrounds can look grainier on the frame than white; try one and see.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.top, 8)
+    }
+
+    private var availableFonts: [CardStyle.FontChoice] { CardStyle.FontChoice.allCases.filter(\.isAvailable) }
+
+    private func fontPicker(_ title: String, selection: Binding<CardStyle.FontChoice>) -> some View {
+        Picker(title, selection: selection) {
+            ForEach(availableFonts) { Text($0.title).tag($0) }
+        }
+    }
+
+    private var presetRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Starting points").font(.caption).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 6)], spacing: 6) {
+                ForEach(CardStyle.presets) { preset in
+                    let style = preset.style
+                    VStack(spacing: 2) {
+                        Text("Aa")
+                            .font(Font(style.bodyFont.font(size: 18, bold: style.bold, italic: style.italic)))
+                            .foregroundColor(Color(nsColor: style.text.nsColor))
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                            .background(Color(nsColor: style.background.nsColor), in: RoundedRectangle(cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(nsColor: style.accent.nsColor), lineWidth: style.border == .none ? 0 : 2))
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.4), lineWidth: 0.5))
+                        Text(preset.name).font(.caption2).lineLimit(1)
+                    }
+                    // onTapGesture, not Button: see the SwiftUI quirks noted for lazy grids.
+                    .contentShape(Rectangle())
+                    .onTapGesture { content.style = style }
+                }
+            }
+        }
+    }
+
+    private func swatchRow(_ title: String, selection: Binding<CardStyle.PanelColour>) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.caption).foregroundStyle(.secondary).frame(width: 74, alignment: .leading)
+            ForEach(CardStyle.PanelColour.allCases) { colour in
+                Circle()
+                    .fill(Color(nsColor: colour.nsColor))
+                    .frame(width: 22, height: 22)
+                    .overlay(Circle().stroke(Color.secondary.opacity(0.5), lineWidth: 0.5))
+                    .overlay(Circle().stroke(Color.accentColor, lineWidth: selection.wrappedValue == colour ? 3 : 0).padding(-3))
+                    .contentShape(Circle())
+                    .onTapGesture { selection.wrappedValue = colour }
+                    .help(colour.title)
+            }
         }
     }
 

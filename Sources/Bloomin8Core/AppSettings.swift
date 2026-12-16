@@ -400,6 +400,11 @@ public final class AppSettings: ObservableObject {
 
     /// How photos are adjusted for the e-ink panel before sending. Stored as
     /// one value shared by both products; neutral (no change) by default.
+    /// How hand-made message, Wi-Fi and link cards look.
+    @Published public var cardStyle: CardStyle {
+        didSet { CardStyle.store(cardStyle, in: defaults) }
+    }
+
     @Published public var einkTuning: EInkTuning {
         didSet { EInkTuning.store(einkTuning, in: defaults) }
     }
@@ -529,6 +534,7 @@ public final class AppSettings: ObservableObject {
         agendaOptions = defaults.data(forKey: "agendaOptions").flatMap { try? JSONDecoder().decode(AgendaOptions.self, from: $0) } ?? AgendaOptions()
         countdownOptions = defaults.data(forKey: "countdownOptions").flatMap { try? JSONDecoder().decode(CountdownOptions.self, from: $0) } ?? CountdownOptions()
         frameStyle = defaults.data(forKey: "frameStyle").flatMap { try? JSONDecoder().decode(FrameStyle.self, from: $0) } ?? FrameStyle()
+        cardStyle = CardStyle.stored()
         einkTuning = defaults.data(forKey: "einkTuning").flatMap { try? JSONDecoder().decode(EInkTuning.self, from: $0) } ?? EInkTuning()
 
         // `frameProfiles`'s own didSet does NOT fire for the assignment
