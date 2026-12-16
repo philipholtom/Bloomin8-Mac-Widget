@@ -107,6 +107,9 @@ struct SettingsSheet: View {
                 Section("Bluetooth wake history") {
                     WakeHistoryView()
                 }
+                Section("Colour test card") {
+                    ColourTestView(settings: settings, controller: controller)
+                }
                     case .photos:
                 Section("Photos") {
                     HStack {

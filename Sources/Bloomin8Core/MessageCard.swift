@@ -138,6 +138,47 @@ public enum CardRenderer {
         }
     }
 
+    // MARK: - Colour test
+
+    /// A card of one flat block per panel colour, named and with its values,
+    /// to see on the frame how each really comes out.
+    public static func colourTestCard(width: Int, height: Int) -> NSImage? {
+        ImageCanvas.render(width: width, height: height) {
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            let canvas = CGSize(width: width, height: height)
+            let landscape = width > height
+            let columns = landscape ? 3 : 2
+            let rows = landscape ? 2 : 3
+            let colours = CardStyle.PanelColour.allCases
+            let margin = canvas.width * 0.04
+            let header = canvas.height * 0.07
+            let cellW = (canvas.width - margin * CGFloat(columns + 1)) / CGFloat(columns)
+            let cellH = (canvas.height - header - margin * CGFloat(rows + 1)) / CGFloat(rows)
+            drawLines(["Colour test"], font: CardStyle.FontChoice.helvetica.font(size: header * 0.6, bold: true), color: .black,
+                      in: CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height), align: .centre,
+                      top: margin * 0.6, lineHeight: header)
+            for (index, colour) in colours.enumerated() {
+                let column = index % columns, row = index / columns
+                let rect = CGRect(x: margin + CGFloat(column) * (cellW + margin),
+                                  y: header + margin + CGFloat(row) * (cellH + margin), width: cellW, height: cellH)
+                colour.nsColor.setFill()
+                rect.fill()
+                // A thin edge so white shows against the white card.
+                stroke(NSColor.black, rect: rect, width: 2)
+                let c = colour.nsColor.usingColorSpace(.sRGB) ?? colour.nsColor
+                let label = colour == .white || colour == .yellow ? NSColor.black : NSColor.white
+                let name = colour.title
+                let values = "\(Int(c.redComponent * 255 + 0.5)), \(Int(c.greenComponent * 255 + 0.5)), \(Int(c.blueComponent * 255 + 0.5))"
+                let size = min(cellW, cellH) * 0.16
+                drawLines([name], font: CardStyle.FontChoice.helvetica.font(size: size, bold: true), color: label, in: rect, align: .centre,
+                          top: rect.minY + cellH * 0.3, lineHeight: size * 1.3)
+                drawLines([values], font: CardStyle.FontChoice.helvetica.font(size: size * 0.7), color: label, in: rect, align: .centre,
+                          top: rect.minY + cellH * 0.3 + size * 1.4, lineHeight: size)
+            }
+        }
+    }
+
     // MARK: - Border
 
     /// Draws the border and returns how far in from the edges (top and sides)
