@@ -314,3 +314,37 @@ public func fittingFontSize(
     }
     return attempt(range.lowerBound)
 }
+
+// MARK: - Landscape files stored on the frame
+
+/// Pictures sent to a landscape frame by the vendor's app and relay are kept
+/// on it as portrait-shaped pixels (1200x1600) with an `_L` filename suffix;
+/// the frame turns them when it draws them. Shown as they're stored they look
+/// sideways, so this turns them a quarter turn the other way for display.
+/// Anything already landscape-shaped (what this app sends) is left alone.
+public func frameStoredNeedsTurn(path: String, width: Int, height: Int) -> Bool {
+    let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+    return name.hasSuffix("_L") && height > width
+}
+
+/// `image` turned a quarter turn counter-clockwise.
+public func turnedCounterClockwise(_ image: CGImage) -> CGImage? {
+    let w = image.width, h = image.height
+    guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+          let context = CGContext(data: nil, width: h, height: w, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    // Origin bottom-left: counter-clockwise is a +90° turn about the new centre.
+    context.translateBy(x: CGFloat(h) / 2, y: CGFloat(w) / 2)
+    context.rotate(by: .pi / 2)
+    context.draw(image, in: CGRect(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2, width: CGFloat(w), height: CGFloat(h)))
+    return context.makeImage()
+}
+
+/// A picture fetched from the frame, ready to show the right way up.
+public func frameDisplayImage(data: Data, path: String, maxPixelSize: Int = 2400) -> NSImage? {
+    guard let cg = loadUprightCGImage(data: data, maxPixelSize: maxPixelSize) else { return nil }
+    if frameStoredNeedsTurn(path: path, width: cg.width, height: cg.height), let turned = turnedCounterClockwise(cg) {
+        return NSImage(cgImage: turned, size: NSSize(width: turned.width, height: turned.height))
+    }
+    return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+}

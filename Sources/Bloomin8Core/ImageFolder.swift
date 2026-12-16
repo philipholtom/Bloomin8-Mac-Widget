@@ -124,7 +124,7 @@ public actor DeviceThumbnailStore {
     public init() {}
 
     public func thumbnail(ip: String, path: String, maxPixelSize: Int = 320) async -> NSImage? {
-        let key = "\(ip)#\(path)#\(maxPixelSize)"
+        let key = "\(ip)#\(path)#\(maxPixelSize)#turned"
         if let cached = cache.object(forKey: key as NSString) { return cached }
         if let existing = inFlight[key] { return await existing.value }
         let diskURL = Self.diskCacheURL(for: key)
@@ -139,9 +139,8 @@ public actor DeviceThumbnailStore {
             await self.acquireSlot()
             let image: NSImage? = await {
                 guard let data = try? await client.fetchImageData(ip: ip, path: path),
-                      let cgImage = loadUprightCGImage(data: data, maxPixelSize: maxPixelSize)
+                      let image = frameDisplayImage(data: data, path: path, maxPixelSize: maxPixelSize)
                 else { return nil }
-                let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
                 if let thumbnailData = ImageCanvas.jpegData(image, quality: 0.8) {
                     try? thumbnailData.write(to: diskURL)
                     Self.evictOldestIfOverBudget()

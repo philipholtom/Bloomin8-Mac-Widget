@@ -173,7 +173,7 @@ struct InspectorPane: View {
         } else if let devicePath = item.devicePath {
             info = [("Path", devicePath)]
             if let data = try? await BloominClient().fetchImageData(ip: settings.deviceIP, path: devicePath) {
-                preview = NSImage(data: data)
+                preview = frameDisplayImage(data: data, path: devicePath)
                 info.append(("Size", ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)))
             }
         } else if let assetID = item.photoAssetID {

@@ -878,7 +878,7 @@ public final class PhotoController: ObservableObject {
             statusText = "→ GET \(path)"
             let data = try await client.fetchImageData(ip: settings.deviceIP, path: path)
             statusText = "← image OK (\(Int(data.count / 1024))KB)"
-            previewImage = NSImage(data: data)
+            previewImage = frameDisplayImage(data: data, path: path)
             currentImageData = data
             setCurrentImagePath(path)
             statusText = "✓ Redisplayed"
@@ -901,7 +901,7 @@ public final class PhotoController: ObservableObject {
             applyDeviceInfo(info)
             if let path = info.image, !path.isEmpty {
                 let data = try await client.fetchImageData(ip: settings.deviceIP, path: path)
-                previewImage = NSImage(data: data)
+                previewImage = frameDisplayImage(data: data, path: path)
                 currentImageData = data
                 setCurrentImagePath(path)
             }
@@ -1122,7 +1122,7 @@ public final class PhotoController: ObservableObject {
             if let path = info.image, !path.isEmpty {
                 let data = try await client.fetchImageData(ip: settings.deviceIP, path: path)
                 guard profileID == settings.activeFrameProfileID else { return }
-                previewImage = NSImage(data: data)
+                previewImage = frameDisplayImage(data: data, path: path)
                 currentImageData = data
                 setCurrentImagePath(path)
             }
@@ -1151,7 +1151,7 @@ public final class PhotoController: ObservableObject {
             // itself already succeeded above, so a failed/slow thumbnail
             // refresh shouldn't be reported as the whole action failing.
             if let data = try? await client.fetchImageData(ip: settings.deviceIP, path: path) {
-                previewImage = NSImage(data: data)
+                previewImage = frameDisplayImage(data: data, path: path)
                 currentImageData = data
             }
         } catch {
@@ -1266,7 +1266,7 @@ public final class PhotoController: ObservableObject {
             // already sent successfully could still show as an error,
             // prompting a redundant retry).
             if let data = try? await client.fetchImageData(ip: settings.deviceIP, path: path) {
-                previewImage = NSImage(data: data)
+                previewImage = frameDisplayImage(data: data, path: path)
                 currentImageData = data
             }
         } catch {
@@ -1348,7 +1348,7 @@ public final class PhotoController: ObservableObject {
             for pick in picks {
                 let path = "/gallerys/\(pick.gallery)/\(pick.name)"
                 guard let data = try? await client.fetchImageData(ip: settings.deviceIP, path: path),
-                      let image = NSImage(data: data)
+                      let image = frameDisplayImage(data: data, path: path)
                 else { continue }
                 candidates.append(RandomPhotoCandidate(devicePath: path, gallery: pick.gallery, image: image))
             }
