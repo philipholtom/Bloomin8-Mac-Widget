@@ -14,10 +14,10 @@ public struct CardStyle: Codable, Equatable {
             switch self {
             case .white: return NSColor(red: 1, green: 1, blue: 1, alpha: 1)
             case .black: return NSColor(red: 0, green: 0, blue: 0, alpha: 1)
-            case .red: return NSColor(red: 0.72, green: 0.1, blue: 0.08, alpha: 1)
-            case .green: return NSColor(red: 0.19, green: 0.39, blue: 0.24, alpha: 1)
-            case .blue: return NSColor(red: 0.13, green: 0.24, blue: 0.53, alpha: 1)
-            case .yellow: return NSColor(red: 0.85, green: 0.72, blue: 0.1, alpha: 1)
+            case .red: return NSColor(red: 178/255, green: 19/255, blue: 24/255, alpha: 1)
+            case .green: return NSColor(red: 18/255, green: 95/255, blue: 32/255, alpha: 1)
+            case .blue: return NSColor(red: 33/255, green: 87/255, blue: 186/255, alpha: 1)
+            case .yellow: return NSColor(red: 239/255, green: 222/255, blue: 68/255, alpha: 1)
             }
         }
     }
