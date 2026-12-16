@@ -2102,7 +2102,7 @@ public final class PhotoController: ObservableObject {
     /// True when the frame already has exactly these bytes at `path`.
     private func frameAlreadyHolds(path: String, expected: Data) async -> Bool {
         guard let data = try? await client.fetchImageData(ip: settings.deviceIP, path: path) else { return false }
-        return data == expected
+        return data == frameUploadData(filename: (path as NSString).lastPathComponent, data: expected)
     }
 
     /// After an upload that needed a retry, reads the frame's log until it

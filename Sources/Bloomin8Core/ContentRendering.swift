@@ -348,3 +348,33 @@ public func frameDisplayImage(data: Data, path: String, maxPixelSize: Int = 2400
     }
     return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
 }
+
+/// `image` turned a quarter turn clockwise.
+public func turnedClockwise(_ image: CGImage) -> CGImage? {
+    let w = image.width, h = image.height
+    guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+          let context = CGContext(data: nil, width: h, height: w, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    context.translateBy(x: CGFloat(h) / 2, y: CGFloat(w) / 2)
+    context.rotate(by: -.pi / 2)
+    context.draw(image, in: CGRect(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2, width: CGFloat(w), height: CGFloat(h)))
+    return context.makeImage()
+}
+
+/// What actually goes to the frame for `filename`. The frame draws a stored
+/// picture as it is, onto a panel that is tall and mounted on its side, so a
+/// landscape picture (`_L`) has to be sent turned a quarter turn clockwise into
+/// 1200x1600 pixels, as the vendor's own app does. Sent as 1600x1200 it is
+/// squeezed to the panel's width and leaves the old picture showing beside it.
+/// Anything already tall, or any `_P` file, goes unchanged. Same bytes every
+/// time for the same input, so a copy on the frame can be compared with it.
+public func frameUploadData(filename: String, data: Data) -> Data {
+    let name = (filename as NSString).deletingPathExtension
+    guard name.hasSuffix("_L"),
+          let cg = loadUprightCGImage(data: data, maxPixelSize: 6000),
+          cg.width > cg.height,
+          let turned = turnedClockwise(cg),
+          let jpeg = NSBitmapImageRep(cgImage: turned).representation(using: .jpeg, properties: [.compressionFactor: 0.95])
+    else { return data }
+    return jpeg
+}
