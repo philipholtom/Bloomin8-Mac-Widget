@@ -46,6 +46,7 @@ struct Sidebar: View {
                     row(.generated)
                     row(.playlists)
                     row(.messageCard)
+                    if showsLockable(.people) { row(.people, isLocked: isLockedNow(.people)) }
 
                     galleriesHeader
                     ForEach(visibleGalleries, id: \.self) { name in

@@ -1,0 +1,278 @@
+import Foundation
+import SQLite3
+
+/// A face stored in the catalog.
+public struct StoredFace: Identifiable, Equatable {
+    public var id: Int64
+    public var photoID: Int64
+    public var path: String
+    public var source: String
+    /// x, y, width, height as fractions of the photo.
+    public var box: [Double]
+    public var score: Float
+    public var photoWidth: Int
+    public var photoHeight: Int
+    public var personID: Int64?
+    public var embedding: [Float]
+
+    /// Shorter side of the face in pixels of the analysed photo.
+    public var pixelSize: Double { min(box[2] * Double(photoWidth), box[3] * Double(photoHeight)) }
+}
+
+public struct PersonSummary: Identifiable, Equatable {
+    public var id: Int64
+    public var name: String?
+    public var faceCount: Int
+    public var photoCount: Int
+    /// The clearest face, for the picture shown for this person.
+    public var coverFaceID: Int64?
+}
+
+/// The catalog of scanned photos, faces and people, in a SQLite file on this Mac.
+public final class PeopleStore: @unchecked Sendable {
+    private var db: OpaquePointer?
+    private let lock = NSLock()
+
+    public static var defaultURL: URL {
+        let directory: URL
+        if let override = ProcessInfo.processInfo.environment["BLOOMING8_DATA_DIR"] {
+            directory = URL(fileURLWithPath: override, isDirectory: true)
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+            directory = base.appendingPathComponent("Blooming8", isDirectory: true)
+        }
+        return directory.appendingPathComponent("people.sqlite")
+    }
+
+    public init(url: URL = PeopleStore.defaultURL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard sqlite3_open(url.path, &db) == SQLITE_OK else { throw FaceError.failed("couldn't open the people catalog") }
+        try exec("""
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE IF NOT EXISTS photos (
+            id INTEGER PRIMARY KEY, source TEXT NOT NULL, path TEXT NOT NULL,
+            mtime REAL NOT NULL, size INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+            scanned_at REAL NOT NULL, UNIQUE(source, path));
+        CREATE TABLE IF NOT EXISTS people (
+            id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE IF NOT EXISTS faces (
+            id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+            x REAL, y REAL, w REAL, h REAL, score REAL, emb BLOB NOT NULL,
+            person_id INTEGER REFERENCES people(id) ON DELETE SET NULL);
+        CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo_id);
+        CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);
+        PRAGMA foreign_keys = ON;
+        """)
+    }
+
+    deinit { sqlite3_close(db) }
+
+    // MARK: - Photos
+
+    /// Whether this photo, unchanged, has already been scanned.
+    public func isScanned(source: String, path: String, mtime: Double, size: Int) -> Bool {
+        locked {
+            let rows = (try? query("SELECT 1 FROM photos WHERE source=? AND path=? AND mtime=? AND size=?",
+                                   [.text(source), .text(path), .real(mtime), .int(Int64(size))]) { _ in 1 }) ?? []
+            return !rows.isEmpty
+        }
+    }
+
+    /// Records a scan, replacing any earlier one for the same photo.
+    public func record(source: String, path: String, mtime: Double, size: Int, width: Int, height: Int, faces: [WorkerFace]) throws {
+        try locked {
+            try exec("BEGIN")
+            do {
+                try run("DELETE FROM photos WHERE source=? AND path=?", [.text(source), .text(path)])
+                try run("INSERT INTO photos(source,path,mtime,size,width,height,scanned_at) VALUES(?,?,?,?,?,?,?)",
+                        [.text(source), .text(path), .real(mtime), .int(Int64(size)), .int(Int64(width)), .int(Int64(height)),
+                         .real(Date().timeIntervalSince1970)])
+                let photoID = sqlite3_last_insert_rowid(db)
+                for face in faces {
+                    let blob = face.embedding.withUnsafeBufferPointer { Data(buffer: $0) }
+                    try run("INSERT INTO faces(photo_id,x,y,w,h,score,emb) VALUES(?,?,?,?,?,?,?)",
+                            [.int(photoID), .real(face.box[0]), .real(face.box[1]), .real(face.box[2]), .real(face.box[3]),
+                             .real(Double(face.score)), .blob(blob)])
+                }
+                try exec("COMMIT")
+            } catch {
+                try? exec("ROLLBACK")
+                throw error
+            }
+        }
+    }
+
+    /// Forgets photos of `source` whose paths aren't in `keep` (deleted or moved files).
+    public func prune(source: String, keeping keep: Set<String>) {
+        locked {
+            let paths = (try? query("SELECT path FROM photos WHERE source=?", [.text(source)]) { $0.text(0) }) ?? []
+            for path in paths where !keep.contains(path) {
+                try? run("DELETE FROM photos WHERE source=? AND path=?", [.text(source), .text(path)])
+            }
+        }
+    }
+
+    public func scannedPhotoCount() -> Int {
+        locked { (try? query("SELECT COUNT(*) FROM photos", []) { Int($0.int(0)) })?.first ?? 0 }
+    }
+
+    // MARK: - Faces and people
+
+    private static let faceColumns = """
+        f.id, f.photo_id, p.path, p.source, f.x, f.y, f.w, f.h, f.score, p.width, p.height, f.person_id, f.emb
+        """
+
+    private func face(from row: Row) -> StoredFace {
+        let blob = row.blob(12)
+        let embedding = blob.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        return StoredFace(id: row.int(0), photoID: row.int(1), path: row.text(2), source: row.text(3),
+                          box: [row.real(4), row.real(5), row.real(6), row.real(7)], score: Float(row.real(8)),
+                          photoWidth: Int(row.int(9)), photoHeight: Int(row.int(10)),
+                          personID: row.isNull(11) ? nil : row.int(11), embedding: embedding)
+    }
+
+    /// Faces not yet in any person, best first.
+    public func unassignedFaces() -> [StoredFace] {
+        locked {
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id IS NULL ORDER BY f.score DESC", []) { face(from: $0) }) ?? []
+        }
+    }
+
+    public func allAssignedFaces() -> [StoredFace] {
+        locked {
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id IS NOT NULL", []) { face(from: $0) }) ?? []
+        }
+    }
+
+    public func faces(ofPerson id: Int64) -> [StoredFace] {
+        locked {
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id=? ORDER BY f.score DESC", [.int(id)]) { face(from: $0) }) ?? []
+        }
+    }
+
+    public func createPerson(name: String? = nil) throws -> Int64 {
+        try locked {
+            try run("INSERT INTO people(name) VALUES(?)", [name.map { .text($0) } ?? .null])
+            return sqlite3_last_insert_rowid(db)
+        }
+    }
+
+    public func assign(faceIDs: [Int64], to personID: Int64) throws {
+        try locked {
+            try exec("BEGIN")
+            for id in faceIDs { try run("UPDATE faces SET person_id=? WHERE id=?", [.int(personID), .int(id)]) }
+            try exec("COMMIT")
+        }
+    }
+
+    public func rename(person id: Int64, to name: String?) throws {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        try locked { try run("UPDATE people SET name=? WHERE id=?", [(trimmed?.isEmpty ?? true) ? .null : .text(trimmed!), .int(id)]) }
+    }
+
+    /// Moves every face of `from` into `into`.
+    public func merge(_ from: Int64, into: Int64) throws {
+        try locked {
+            try run("UPDATE faces SET person_id=? WHERE person_id=?", [.int(into), .int(from)])
+            try run("DELETE FROM people WHERE id=?", [.int(from)])
+        }
+    }
+
+    /// People with their counts, biggest first. Singles (one face) are left out unless named.
+    public func people(minFaces: Int = 2) -> [PersonSummary] {
+        locked {
+            (try? query("""
+                SELECT pe.id, pe.name, COUNT(f.id), COUNT(DISTINCT f.photo_id),
+                       (SELECT f2.id FROM faces f2 WHERE f2.person_id=pe.id ORDER BY (f2.w*f2.h*f2.score) DESC LIMIT 1)
+                FROM people pe JOIN faces f ON f.person_id=pe.id
+                GROUP BY pe.id
+                HAVING COUNT(f.id) >= ? OR pe.name IS NOT NULL
+                ORDER BY (pe.name IS NULL), COUNT(DISTINCT f.photo_id) DESC
+                """, [.int(Int64(minFaces))]) { row in
+                PersonSummary(id: row.int(0), name: row.isNull(1) ? nil : row.text(1), faceCount: Int(row.int(2)),
+                              photoCount: Int(row.int(3)), coverFaceID: row.isNull(4) ? nil : row.int(4))
+            }) ?? []
+        }
+    }
+
+    public func face(id: Int64) -> StoredFace? {
+        locked {
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.id=?", [.int(id)]) { face(from: $0) })?.first
+        }
+    }
+
+    /// Forgets everything: the photos, faces and names.
+    public func deleteAll() throws {
+        try locked {
+            try exec("DELETE FROM faces; DELETE FROM people; DELETE FROM photos;")
+            try exec("VACUUM")
+        }
+    }
+
+    // MARK: - SQLite plumbing
+
+    enum Value { case int(Int64), real(Double), text(String), blob(Data), null }
+
+    struct Row {
+        let stmt: OpaquePointer
+        func int(_ i: Int32) -> Int64 { sqlite3_column_int64(stmt, i) }
+        func real(_ i: Int32) -> Double { sqlite3_column_double(stmt, i) }
+        func isNull(_ i: Int32) -> Bool { sqlite3_column_type(stmt, i) == SQLITE_NULL }
+        func text(_ i: Int32) -> String { sqlite3_column_text(stmt, i).map { String(cString: $0) } ?? "" }
+        func blob(_ i: Int32) -> Data {
+            guard let bytes = sqlite3_column_blob(stmt, i) else { return Data() }
+            return Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, i)))
+        }
+    }
+
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock(); defer { lock.unlock() }
+        return try body()
+    }
+
+    private func exec(_ sql: String) throws {
+        var message: UnsafeMutablePointer<CChar>?
+        if sqlite3_exec(db, sql, nil, nil, &message) != SQLITE_OK {
+            let text = message.map { String(cString: $0) } ?? "unknown error"
+            sqlite3_free(message)
+            throw FaceError.failed(text)
+        }
+    }
+
+    private func bind(_ stmt: OpaquePointer, _ values: [Value]) {
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (index, value) in values.enumerated() {
+            let i = Int32(index + 1)
+            switch value {
+            case .int(let v): sqlite3_bind_int64(stmt, i, v)
+            case .real(let v): sqlite3_bind_double(stmt, i, v)
+            case .text(let v): sqlite3_bind_text(stmt, i, v, -1, transient)
+            case .blob(let v): v.withUnsafeBytes { _ = sqlite3_bind_blob(stmt, i, $0.baseAddress, Int32(v.count), transient) }
+            case .null: sqlite3_bind_null(stmt, i)
+            }
+        }
+    }
+
+    private func run(_ sql: String, _ values: [Value]) throws {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw FaceError.failed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, values)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw FaceError.failed(String(cString: sqlite3_errmsg(db))) }
+    }
+
+    private func query<T>(_ sql: String, _ values: [Value], _ map: (Row) -> T) throws -> [T] {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw FaceError.failed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, values)
+        var rows: [T] = []
+        while sqlite3_step(stmt) == SQLITE_ROW { rows.append(map(Row(stmt: stmt))) }
+        return rows
+    }
+}

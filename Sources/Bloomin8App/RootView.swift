@@ -166,6 +166,8 @@ struct RootView: View {
             PlaylistsView(settings: settings, controller: controller)
         case .messageCard:
             MessageCardView(settings: settings, controller: controller)
+        case .people:
+            PeopleView(settings: settings, controller: controller)
         case .recentlyShown:
             RecentlyShownView(settings: settings, controller: controller)
         default:
@@ -362,7 +364,7 @@ struct RootView: View {
 
     private var isGridSource: Bool {
         switch activeSource {
-        case .currentPhoto, .recentlyShown, .generated, .museumCards, .playlists, .messageCard: return false
+        case .currentPhoto, .recentlyShown, .generated, .museumCards, .playlists, .messageCard, .people: return false
         default: return true
         }
     }

@@ -17,6 +17,7 @@ enum LibrarySource: Hashable {
     case generated
     case playlists
     case messageCard
+    case people
     case gallery(String)
 
     /// Key into `AppSettings.lockedSources`, for sources that can be locked.
@@ -27,6 +28,8 @@ enum LibrarySource: Hashable {
         case .museumCards: return "museumCards"
         case .favorites: return "favorites"
         case .applePhotos: return "applePhotos"
+        // People are found in the local folder, so they share its lock.
+        case .people: return "localFolder"
         default: return nil
         }
     }
@@ -45,6 +48,7 @@ enum LibrarySource: Hashable {
         case .generated: return "Generated"
         case .playlists: return "Playlists"
         case .messageCard: return "Message & QR"
+        case .people: return "People"
         case .gallery(let name): return name
         }
     }
@@ -61,6 +65,7 @@ enum LibrarySource: Hashable {
         case .generated: return "sparkles"
         case .playlists: return "list.bullet.rectangle"
         case .messageCard: return "qrcode"
+        case .people: return "person.2"
         case .gallery: return "rectangle.stack"
         }
     }
@@ -224,7 +229,7 @@ final class LibraryModel: ObservableObject {
         isLoadingMore = false
 
         switch source {
-        case .currentPhoto, .recentlyShown, .generated, .browseFiles, .museumCards, .playlists, .messageCard:
+        case .currentPhoto, .recentlyShown, .generated, .browseFiles, .museumCards, .playlists, .messageCard, .people:
             // .browseFiles has its own view (FileBrowserView) with its own
             // folder-navigation state — it never routes through this grid.
             items = []

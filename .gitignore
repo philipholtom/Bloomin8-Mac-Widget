@@ -7,3 +7,5 @@ Bloomin8 Widget.app/
 .DS_Store
 .claude/
 dist/
+Resources/Models/*.onnx
+Resources/Runtime/*.dylib

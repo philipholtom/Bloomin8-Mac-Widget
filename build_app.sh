@@ -15,6 +15,9 @@ PRODUCTS="$DERIVED_DATA/Build/Products/$BUILD_CONFIG"
 
 TARGET="${1:-all}"
 
+# The People feature's models, runtime and helper process (app only).
+./fetch_models.sh
+
 # $1 scheme/binary name, $2 .app bundle name, $3 Info.plist, $4 bundle id
 build_product() {
     local scheme="$1" bundle="$2" plist="$3" bundle_id="$4"
@@ -27,6 +30,17 @@ build_product() {
     cp "$PRODUCTS/$scheme" "$bundle/Contents/MacOS/$scheme"
     cp "$plist" "$bundle/Contents/Info.plist"
     cp Resources/AppIcon.icns "$bundle/Contents/Resources/AppIcon.icns"
+
+    if [ "$scheme" = "Bloomin8App" ]; then
+        "$XCODE_BETA/usr/bin/xcodebuild" -scheme Bloomin8FaceWorker -configuration "$BUILD_CONFIG" \
+            -destination "generic/platform=macOS" build
+        cp "$PRODUCTS/Bloomin8FaceWorker" "$bundle/Contents/MacOS/Bloomin8FaceWorker"
+        mkdir -p "$bundle/Contents/Resources/Models" "$bundle/Contents/Resources/Runtime" "$bundle/Contents/Resources/Licenses"
+        cp Resources/Models/yunet.onnx Resources/Models/sface.onnx "$bundle/Contents/Resources/Models/"
+        cp Resources/Runtime/libonnxruntime.dylib "$bundle/Contents/Resources/Runtime/"
+        cp Resources/Licenses/* "$bundle/Contents/Resources/Licenses/"
+        codesign --force --sign - "$bundle/Contents/MacOS/Bloomin8FaceWorker"
+    fi
 
     # Codesign the assembled bundle. Without this the only signature is the one
     # the linker applied to the bare executable, before Info.plist was copied in
