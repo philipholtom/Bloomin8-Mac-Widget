@@ -40,6 +40,17 @@ public final class BLEWaker: NSObject {
     private var didPulseCharacteristic = false
     private var isPulsing = false
     private var pendingServices = 0
+    private var wakeCharacteristic: CBCharacteristic?
+    private var notifyCharacteristics: [CBCharacteristic] = []
+
+    /// The frame's status channel (read | notify). Subscribing is harmless and is what the
+    /// official app does before it writes; we never write to it.
+    private static let statusCharUUID = CBUUID(string: "FFF1")
+
+    /// How long to stay connected after the pulse. The official app keeps the link up for
+    /// several seconds; hanging up at once was enough for a frame that was merely asleep,
+    /// but not for one that was stuck.
+    private static let holdSeconds: TimeInterval = 5
     private var loggedNames = Set<String>()
 
     /// The frame advertises its 0xFFF0 service, so a scan filtered to it finds
@@ -73,6 +84,8 @@ public final class BLEWaker: NSObject {
         didPulseCharacteristic = false
         isPulsing = false
         pendingServices = 0
+        wakeCharacteristic = nil
+        notifyCharacteristics = []
         loggedNames.removeAll()
         usedFallback = false
         startedAt = Date()
@@ -126,6 +139,14 @@ public final class BLEWaker: NSObject {
 
     private func pulseAndDisconnect(characteristic: CBCharacteristic, peripheral: CBPeripheral) async {
         didPulseCharacteristic = true
+        // Everything up to the disconnect has to fit in this, including the hold below.
+        armTimeout(Self.holdSeconds + 8, phase: "pulse")
+        // Like the official app: listen to the frame's status channel before writing.
+        for characteristic in notifyCharacteristics {
+            Self.log.notice("notify: subscribing to \(characteristic.uuid.uuidString, privacy: .public)")
+            peripheral.setNotifyValue(true, for: characteristic)
+        }
+        try? await Task.sleep(nanoseconds: 150_000_000)
         Self.log.notice("pulse: writing 0x01/0x00 withoutResponse to \(characteristic.uuid.uuidString, privacy: .public)")
         // Always writeWithoutResponse, regardless of what the characteristic
         // declares. Some firmware exposes only Write Command, where waiting on
@@ -135,9 +156,11 @@ public final class BLEWaker: NSObject {
         peripheral.writeValue(Data([0x00]), for: characteristic, type: .withoutResponse)
         // Unlike bleak, CoreBluetooth's withoutResponse writes are queued
         // fire-and-forget with no completion callback, so give them a moment to
-        // reach the air before tearing the link down under them.
+        // reach the air before anything else.
         try? await Task.sleep(nanoseconds: 100_000_000)
-        Self.log.notice("pulse: sent, disconnecting")
+        Self.log.notice("pulse: sent, staying connected \(Self.holdSeconds)s")
+        try? await Task.sleep(nanoseconds: UInt64(Self.holdSeconds * 1_000_000_000))
+        Self.log.notice("pulse: done, disconnecting")
         centralManager?.cancelPeripheralConnection(peripheral)
     }
 
@@ -237,27 +260,34 @@ extension BLEWaker: @MainActor CBPeripheralDelegate {
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         pendingServices -= 1
-        guard error == nil, let characteristics = service.characteristics else {
-            Self.log.error("chars: \(service.uuid.uuidString, privacy: .public) failed — \(error?.localizedDescription ?? "none", privacy: .public)")
-            return
+        if let error {
+            Self.log.error("chars: \(service.uuid.uuidString, privacy: .public) failed — \(error.localizedDescription, privacy: .public)")
         }
-        for characteristic in characteristics {
+        for characteristic in service.characteristics ?? [] {
             Self.log.notice("chars: \(service.uuid.uuidString, privacy: .public)/\(characteristic.uuid.uuidString, privacy: .public) [\(Self.describe(characteristic.properties), privacy: .public)]")
-        }
-        guard let wakeCharacteristic = characteristics.first(where: { $0.uuid == Self.wakeCharUUID }) else {
-            // Not in this service. If that was the last one, the frame doesn't
-            // expose the wake characteristic at all — say so rather than
-            // silently waiting out the connect timeout.
-            if pendingServices <= 0, !isPulsing {
-                Self.log.error("chars: wake characteristic \(Self.wakeCharUUID.uuidString, privacy: .public) not found on any service")
-                finish(false)
+            if characteristic.uuid == Self.wakeCharUUID { wakeCharacteristic = characteristic }
+            if characteristic.uuid == Self.statusCharUUID, characteristic.properties.contains(.notify) {
+                notifyCharacteristics.append(characteristic)
             }
+        }
+        // Wait until every service has been looked through, as the official app does, rather
+        // than pulsing the moment the wake control turns up.
+        guard pendingServices <= 0, !isPulsing else { return }
+        guard let wake = wakeCharacteristic else {
+            Self.log.error("chars: wake characteristic \(Self.wakeCharUUID.uuidString, privacy: .public) not found on any service")
+            finish(false)
             return
         }
-        // Fires once per service, so guard against a second pulse task racing
-        // the first and disconnecting out from under it.
-        guard !isPulsing else { return }
         isPulsing = true
-        Task { await self.pulseAndDisconnect(characteristic: wakeCharacteristic, peripheral: peripheral) }
+        Task { await self.pulseAndDisconnect(characteristic: wake, peripheral: peripheral) }
+    }
+
+    public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        Self.log.notice("notify: \(characteristic.uuid.uuidString, privacy: .public) on=\(characteristic.isNotifying) err=\(error?.localizedDescription ?? "none", privacy: .public)")
+    }
+
+    public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        let hex = (characteristic.value ?? Data()).map { String(format: "%02x", $0) }.joined()
+        Self.log.notice("notify: \(characteristic.uuid.uuidString, privacy: .public) value=\(hex, privacy: .public)")
     }
 }
