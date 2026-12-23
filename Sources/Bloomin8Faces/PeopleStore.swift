@@ -60,10 +60,21 @@ public final class PeopleStore: @unchecked Sendable {
             id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
             x REAL, y REAL, w REAL, h REAL, score REAL, emb BLOB NOT NULL,
             person_id INTEGER REFERENCES people(id) ON DELETE SET NULL);
+        CREATE TABLE IF NOT EXISTS rejected (
+            face_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+            person_id INTEGER NOT NULL, PRIMARY KEY(face_id, person_id));
         CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo_id);
         CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);
         PRAGMA foreign_keys = ON;
         """)
+        // Added after the first version: keep existing catalogs, add the columns.
+        try addColumnIfMissing(table: "faces", column: "ignored", definition: "INTEGER NOT NULL DEFAULT 0")
+        try addColumnIfMissing(table: "people", column: "cover_face_id", definition: "INTEGER")
+    }
+
+    private func addColumnIfMissing(table: String, column: String, definition: String) throws {
+        let columns = (try? query("PRAGMA table_info(\(table))", []) { $0.text(1) }) ?? []
+        if !columns.contains(column) { try exec("ALTER TABLE \(table) ADD COLUMN \(column) \(definition)") }
     }
 
     deinit { sqlite3_close(db) }
@@ -135,7 +146,7 @@ public final class PeopleStore: @unchecked Sendable {
     /// Faces not yet in any person, best first.
     public func unassignedFaces() -> [StoredFace] {
         locked {
-            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id IS NULL ORDER BY f.score DESC", []) { face(from: $0) }) ?? []
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id IS NULL AND f.ignored=0 ORDER BY f.score DESC", []) { face(from: $0) }) ?? []
         }
     }
 
@@ -171,10 +182,79 @@ public final class PeopleStore: @unchecked Sendable {
         try locked { try run("UPDATE people SET name=? WHERE id=?", [(trimmed?.isEmpty ?? true) ? .null : .text(trimmed!), .int(id)]) }
     }
 
+    /// Says these faces are not `person`: they leave that person and won't be put back.
+    public func reject(faceIDs: [Int64], from person: Int64) throws {
+        try locked {
+            try exec("BEGIN")
+            for id in faceIDs {
+                try run("INSERT OR IGNORE INTO rejected(face_id, person_id) VALUES(?,?)", [.int(id), .int(person)])
+                try run("UPDATE faces SET person_id=NULL WHERE id=? AND person_id=?", [.int(id), .int(person)])
+            }
+            try exec("COMMIT")
+        }
+    }
+
+    /// For each face, the people it has been ruled out of.
+    public func rejections() -> [Int64: Set<Int64>] {
+        locked {
+            var result: [Int64: Set<Int64>] = [:]
+            for (face, person) in (try? query("SELECT face_id, person_id FROM rejected", []) { ($0.int(0), $0.int(1)) }) ?? [] {
+                result[face, default: []].insert(person)
+            }
+            return result
+        }
+    }
+
+    /// Chooses which face is shown as the picture for `person`.
+    public func setCover(person: Int64, faceID: Int64) throws {
+        try locked { try run("UPDATE people SET cover_face_id=? WHERE id=?", [.int(faceID), .int(person)]) }
+    }
+
+    /// Leaves these faces out of grouping altogether: strangers, wrong detections,
+    /// anything not wanted. They can be brought back from the ignored list.
+    public func ignore(faceIDs: [Int64]) throws {
+        try locked {
+            try exec("BEGIN")
+            for id in faceIDs { try run("UPDATE faces SET ignored=1, person_id=NULL WHERE id=?", [.int(id)]) }
+            try run("DELETE FROM people WHERE name IS NULL AND id NOT IN (SELECT DISTINCT person_id FROM faces WHERE person_id IS NOT NULL)", [])
+            try exec("COMMIT")
+        }
+    }
+
+    /// Ignores every face in a group, and the group with it.
+    public func ignorePerson(_ id: Int64) throws {
+        try locked {
+            try exec("BEGIN")
+            try run("UPDATE faces SET ignored=1, person_id=NULL WHERE person_id=?", [.int(id)])
+            try run("DELETE FROM people WHERE id=?", [.int(id)])
+            try exec("COMMIT")
+        }
+    }
+
+    /// Brings ignored faces back; the next grouping places them again.
+    public func restore(faceIDs: [Int64]) throws {
+        try locked {
+            try exec("BEGIN")
+            for id in faceIDs { try run("UPDATE faces SET ignored=0 WHERE id=?", [.int(id)]) }
+            try exec("COMMIT")
+        }
+    }
+
+    public func ignoredFaces() -> [StoredFace] {
+        locked {
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.ignored=1 ORDER BY f.score DESC", []) { face(from: $0) }) ?? []
+        }
+    }
+
+    public func ignoredCount() -> Int {
+        locked { (try? query("SELECT COUNT(*) FROM faces WHERE ignored=1", []) { Int($0.int(0)) })?.first ?? 0 }
+    }
+
     /// Moves every face of `from` into `into`.
     public func merge(_ from: Int64, into: Int64) throws {
         try locked {
             try run("UPDATE faces SET person_id=? WHERE person_id=?", [.int(into), .int(from)])
+            try run("UPDATE OR IGNORE rejected SET person_id=? WHERE person_id=?", [.int(into), .int(from)])
             try run("DELETE FROM people WHERE id=?", [.int(from)])
         }
     }
@@ -184,7 +264,8 @@ public final class PeopleStore: @unchecked Sendable {
         locked {
             (try? query("""
                 SELECT pe.id, pe.name, COUNT(f.id), COUNT(DISTINCT f.photo_id),
-                       (SELECT f2.id FROM faces f2 WHERE f2.person_id=pe.id ORDER BY (f2.w*f2.h*f2.score) DESC LIMIT 1)
+                       COALESCE((SELECT f3.id FROM faces f3 WHERE f3.id=pe.cover_face_id AND f3.person_id=pe.id),
+                                (SELECT f2.id FROM faces f2 WHERE f2.person_id=pe.id ORDER BY (f2.w*f2.h*f2.score) DESC LIMIT 1))
                 FROM people pe JOIN faces f ON f.person_id=pe.id
                 GROUP BY pe.id
                 HAVING COUNT(f.id) >= ? OR pe.name IS NOT NULL

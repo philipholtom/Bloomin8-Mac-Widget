@@ -34,6 +34,7 @@ public enum FaceGrouper {
             centroids[person] = c
         }
         var units = centroids.mapValues { $0.unit }
+        let rejections = store.rejections()
 
         var placed = 0
         for face in store.unassignedFaces() {
@@ -42,6 +43,8 @@ public enum FaceGrouper {
             for (id, unit) in units where unit.count == face.embedding.count {
                 // Two faces in one photo are different people.
                 if centroids[id]?.photos.contains(face.photoID) == true { continue }
+                // The user said this face isn't that person.
+                if rejections[face.id]?.contains(id) == true { continue }
                 var dot: Float = 0
                 for i in unit.indices { dot += unit[i] * face.embedding[i] }
                 if dot > (best?.similarity ?? -1) { best = (id, dot) }

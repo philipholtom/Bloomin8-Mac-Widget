@@ -1604,6 +1604,14 @@ public final class PhotoController: ObservableObject {
         renderRandomCandidates(from: allImages, unreadableMessage: "Couldn't read any photos from '\(folderURL.lastPathComponent)'.")
     }
 
+    /// The same 3-candidate preview, drawn from an explicit list of photos
+    /// (for instance, the photos of one person).
+    public func prepareCandidates(from urls: [URL], emptyMessage: String) {
+        let existing = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existing.isEmpty else { statusText = emptyMessage; return }
+        renderRandomCandidates(from: existing, unreadableMessage: emptyMessage)
+    }
+
     /// Same 3-candidate preview as `prepareLocalFolderCandidate`, but drawn
     /// from the Favourites list instead of the whole Local Folder. Favourites
     /// are plain file paths that may point at an external volume that isn't
