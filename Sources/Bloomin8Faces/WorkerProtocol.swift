@@ -17,7 +17,9 @@ public struct WorkerHello: Codable {
 public struct WorkerRequest: Codable {
     public var id: Int
     public var path: String
-    public init(id: Int, path: String) { self.id = id; self.path = path }
+    /// Optional x, y, width, height (fractions of the photo): look closely in this area for one face.
+    public var region: [Double]?
+    public init(id: Int, path: String, region: [Double]? = nil) { self.id = id; self.path = path; self.region = region }
 }
 
 public struct WorkerFace: Codable, Equatable {

@@ -68,13 +68,13 @@ public final class FaceWorkerClient: @unchecked Sendable {
     }
 
     /// Finds the faces in the photo at `path`.
-    public func analyze(path: String) async throws -> WorkerResponse {
+    public func analyze(path: String, region: [Double]? = nil) async throws -> WorkerResponse {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
                     guard self.process?.isRunning == true, let input = self.input else { throw FaceError.failed("the face worker stopped") }
                     self.nextID += 1
-                    let request = WorkerRequest(id: self.nextID, path: path)
+                    let request = WorkerRequest(id: self.nextID, path: path, region: region)
                     try input.write(contentsOf: try JSONEncoder().encode(request) + Data([0x0A]))
                     guard let line = self.readLine() else { throw FaceError.failed("the face worker stopped") }
                     let response = try JSONDecoder().decode(WorkerResponse.self, from: line)

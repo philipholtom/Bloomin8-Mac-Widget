@@ -3,12 +3,39 @@ import Bloomin8Faces
 import AppKit
 import SwiftUI
 
-/// Owns the people catalog and the scan for the People screen.
+/// The frame stopped answering partway through a scan.
+struct FrameScanStopped: LocalizedError {
+    let done: Int, galleryName: String
+    var errorDescription: String? {
+        "The frame stopped answering (it may have gone to sleep) in “\(galleryName)”. \(done) pictures were fetched and scanned so far. Wake the frame and scan again to carry on from here."
+    }
+}
+
+/// A run fetched as many pictures as it is allowed to; the rest wait for the next run.
+struct FrameScanPaused: LocalizedError {
+    let done: Int
+    var errorDescription: String? {
+        "Fetched and scanned \(done) pictures, then paused to let the frame rest. Choose Fetch More Photos from the Frame again later to carry on."
+    }
+}
+
+/// A photo opened in the face inspector.
+struct InspectTarget: Identifiable {
+    let id = UUID()
+    let url: URL
+    let source: String
+}
+
+/// Owns the people catalog and the scans for the People screen. One shared
+/// instance, so photos dropped into the app are picked up wherever you are.
 @MainActor
 final class PeopleModel: ObservableObject {
+    static let shared = PeopleModel()
+
     @Published var people: [PersonSummary] = []
     @Published var progress: FaceScanner.Progress?
     @Published var isScanning = false
+    @Published var phase = ""
     @Published var message: String?
     @Published var photosScanned = 0
     @Published var ignoredCount = 0
@@ -16,6 +43,12 @@ final class PeopleModel: ObservableObject {
     let isSupported = FaceEngine.isSupportedPlatform
     private var store: PeopleStore?
     private var task: Task<Void, Never>?
+    private var pendingScans: [(url: URL, source: String)] = []
+    private var drainTask: Task<Void, Never>?
+
+    /// Set once People has been used. Until then the app saves nothing extra and scans nothing.
+    private static let enabledKey = "peopleEnabled"
+    private var isEnabled: Bool { UserDefaults.standard.bool(forKey: Self.enabledKey) }
 
     func openStore() -> PeopleStore? {
         if let store { return store }
@@ -34,27 +67,256 @@ final class PeopleModel: ObservableObject {
         ignoredCount = store.ignoredCount()
     }
 
-    func scan(folder: String) {
-        guard !isScanning, let store = openStore(), let resources = FaceEngine.resourcesURL() else { return }
-        let trimmed = folder.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { message = "Choose a photo folder in Settings first."; return }
+    private func report(_ update: FaceScanner.Progress) {
+        progress = update
+        if update.scanned % 25 == 0 || update.finished { reload() }
+    }
+
+    /// Runs `work` as the one scan in progress.
+    private func run(phase: String, _ work: @escaping (FaceScanner) async throws -> Void) {
+        guard !isScanning else { message = "A scan is already running."; return }
+        guard let store = openStore(), let resources = FaceEngine.resourcesURL() else { return }
         message = nil
+        UserDefaults.standard.set(true, forKey: Self.enabledKey)
         isScanning = true
         progress = nil
+        self.phase = phase
         task = Task {
             let scanner = FaceScanner(store: store, resources: resources)
-            do {
-                try await scanner.scan(folder: URL(fileURLWithPath: trimmed, isDirectory: true)) { [weak self] update in
-                    Task { @MainActor in
-                        self?.progress = update
-                        if update.scanned % 25 == 0 || update.finished { self?.reload() }
+            do { try await work(scanner) } catch { message = error.localizedDescription }
+            isScanning = false
+            self.phase = ""
+            reload()
+            drainPending()
+        }
+    }
+
+    /// Just one folder (a folder inside the local library); nothing else is forgotten.
+    func scanFolder(_ url: URL) {
+        run(phase: "Scanning “\(url.lastPathComponent)”") { [weak self] scanner in
+            try await scanner.scan(folder: url, forgetMissing: false) { update in
+                Task { @MainActor in self?.report(update) }
+            }
+        }
+    }
+
+    func scanLocal(folder: String) {
+        let trimmed = folder.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { message = "Choose a photo folder in Settings first."; return }
+        run(phase: "Scanning the local folder") { [weak self] scanner in
+            try await scanner.scan(folder: URL(fileURLWithPath: trimmed, isDirectory: true)) { update in
+                Task { @MainActor in self?.report(update) }
+            }
+        }
+    }
+
+    /// Photos on the active frame, a gallery at a time (all of them, or just `galleries`). Each
+    /// picture is fetched once and kept as an upright copy; each batch is scanned as soon as it
+    /// arrives, so people appear early and stopping loses nothing.
+    func scanFrame(controller: PhotoController, galleries only: [String]? = nil) {
+        let profile = controller.settings.activeFrameProfileID
+        guard !controller.settings.deviceIP.trimmingCharacters(in: .whitespaces).isEmpty else {
+            message = "Set the frame's IP address first."
+            return
+        }
+        run(phase: "Looking at the frame") { [weak self] scanner in
+            let source = FaceScanner.frameSource(profile: profile)
+            func show(_ update: FaceScanner.Progress) { Task { @MainActor in self?.report(update) } }
+
+            // Pictures fetched in an earlier run are scanned first; that needs no frame.
+            let alreadyHere = FramePhotoCache.files(profile: profile).filter { file in
+                guard let only, let location = FramePhotoCache.frameLocation(ofCachePath: file.path) else { return true }
+                return only.contains(Self.galleryOf(location.devicePath))
+            }
+            await MainActor.run { self?.phase = "Scanning pictures already fetched" }
+            try await scanner.scan(files: alreadyHere, source: source, progress: show)
+
+            let names: [String]
+            if let only { names = only } else { names = try await controller.frameGalleryNames() }
+            var expected = Set<String>()
+            var failures = 0, fetchedTotal = 0
+            for gallery in names {
+                try Task.checkCancellation()
+                await MainActor.run { self?.phase = "Gallery “\(gallery)”: listing"; self?.progress = nil }
+                let paths = try await controller.galleryImagePaths(gallery)
+                let wanted = paths.map { (name: ($0 as NSString).lastPathComponent, devicePath: $0) }
+                for item in wanted { expected.insert(FramePhotoCache.fileURL(profile: profile, gallery: gallery, filename: item.name).path) }
+                let missing = wanted.filter { !FileManager.default.fileExists(atPath: FramePhotoCache.fileURL(profile: profile, gallery: gallery, filename: $0.name).path) }
+
+                var batch: [URL] = []
+                var fetched = 0
+                func flush() async throws {
+                    guard !batch.isEmpty else { return }
+                    let files = batch; batch = []
+                    let base = fetched - files.count
+                    await MainActor.run { self?.phase = "Gallery “\(gallery)”: finding faces" }
+                    try await scanner.scan(files: files, source: source) { update in
+                        show(FaceScanner.Progress(scanned: base + update.scanned, total: missing.count, faces: update.faces, current: update.current, finished: false))
                     }
                 }
-            } catch {
-                message = error.localizedDescription
+                for item in missing {
+                    try Task.checkCancellation()
+                    // A limit per run, and a pause between pictures: the frame is a small battery device.
+                    if fetchedTotal >= Self.maxFramePicturesPerRun {
+                        try await flush()
+                        throw FrameScanPaused(done: fetchedTotal)
+                    }
+                    try await Task.sleep(nanoseconds: 400_000_000)
+                    await MainActor.run {
+                        self?.phase = "Gallery “\(gallery)”: fetching"
+                        self?.progress = FaceScanner.Progress(scanned: fetched, total: missing.count, faces: self?.progress?.faces ?? 0, current: item.name, finished: false)
+                    }
+                    if let data = try? await controller.frameImageData(devicePath: item.devicePath),
+                       let image = frameDisplayImage(data: data, path: item.devicePath, maxPixelSize: 1400),
+                       let jpeg = ImageCanvas.jpegData(image, quality: 0.85) {
+                        let url = FramePhotoCache.fileURL(profile: profile, gallery: gallery, filename: item.name)
+                        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try? jpeg.write(to: url)
+                        batch.append(url); fetched += 1; fetchedTotal += 1; failures = 0
+                        if batch.count >= 20 { try await flush() }
+                    } else {
+                        // Several misses in a row means the frame has gone to sleep or off: stop and say so.
+                        failures += 1
+                        if failures >= 3 {
+                            try await flush()
+                            throw FrameScanStopped(done: fetchedTotal, galleryName: gallery)
+                        }
+                    }
+                }
+                try await flush()
             }
-            isScanning = false
-            reload()
+            // Forget pictures deleted from the frame, but only after looking at every gallery.
+            if only == nil {
+                for file in FramePhotoCache.files(profile: profile) where !expected.contains(file.path) {
+                    try? FileManager.default.removeItem(at: file)
+                }
+                await MainActor.run { self?.store?.prune(source: source, keeping: expected) }
+            }
+        }
+    }
+
+    private static let maxFramePicturesPerRun = 150
+
+    private static func galleryOf(_ devicePath: String) -> String { PhotoController.galleryName(fromDevicePath: devicePath) ?? "" }
+
+    // MARK: Looking at one photo
+
+    /// The photo as the inspector needs it: which file, and which source it belongs to.
+    func target(for url: URL, settings: AppSettings) -> InspectTarget {
+        let root = settings.randomFolderPath.trimmingCharacters(in: .whitespaces)
+        let local = !root.isEmpty && url.path.hasPrefix(root)
+        return InspectTarget(url: url, source: local ? FaceScanner.localSource : FaceScanner.droppedSource)
+    }
+
+    /// A picture on the frame, fetched (once) into the cache so it can be looked at.
+    func frameTarget(devicePath: String, controller: PhotoController) async -> InspectTarget? {
+        guard let gallery = PhotoController.galleryName(fromDevicePath: devicePath) else { return nil }
+        let profile = controller.settings.activeFrameProfileID
+        let url = FramePhotoCache.fileURL(profile: profile, gallery: gallery, filename: (devicePath as NSString).lastPathComponent)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            guard let data = try? await controller.frameImageData(devicePath: devicePath),
+                  let image = frameDisplayImage(data: data, path: devicePath, maxPixelSize: 1400),
+                  let jpeg = ImageCanvas.jpegData(image, quality: 0.85) else { return nil }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? jpeg.write(to: url)
+        }
+        return InspectTarget(url: url, source: FaceScanner.frameSource(profile: profile))
+    }
+
+    /// Makes sure the photo has been scanned, so its faces can be listed.
+    func ensureScanned(_ target: InspectTarget) async throws {
+        guard let store = openStore(), let resources = FaceEngine.resourcesURL() else { throw FaceError.failed("People isn't available") }
+        try await FaceScanner(store: store, resources: resources, workers: 1).scan(files: [target.url], source: target.source) { _ in }
+        reload()
+    }
+
+    private var regionClient: FaceWorkerClient?
+
+    /// A close look at an area the user marked, to add a face the scan missed. Nil if none found.
+    func addFace(in target: InspectTarget, region: [Double]) async throws -> Int64? {
+        guard let store = openStore(), let resources = FaceEngine.resourcesURL() else { throw FaceError.failed("People isn't available") }
+        if regionClient == nil {
+            let client = FaceWorkerClient(workerURL: FaceWorkerClient.bundledWorkerURL, resources: resources)
+            try client.start()
+            regionClient = client
+        }
+        let response = try await regionClient!.analyze(path: target.url.path, region: region)
+        guard response.ok else { throw FaceError.failed(response.error ?? "the close look failed") }
+        guard let face = response.faces.first else { return nil }
+        let id = try store.addFace(inPhoto: target.url.path, face: face)
+        _ = try FaceGrouper.group(store)
+        reload()
+        return id
+    }
+
+    func releaseRegionWorker() {
+        regionClient?.stop()
+        regionClient = nil
+    }
+
+    /// Photos dropped on or opened with the app. Scanned in the background, but only once
+    /// People has been used, so the app never runs face detection nobody asked for.
+    func enqueueDropped(_ urls: [URL]) {
+        guard isSupported, isEnabled else { return }
+        enqueue(urls.map { ($0, FaceScanner.droppedSource) })
+    }
+
+    /// Keeps a bigger copy of every picture the app fetches from the frame anyway (when you
+    /// open a gallery), and scans it later. The frame is never asked for anything extra.
+    func installFrameHook(settings: AppSettings) {
+        DeviceThumbnailStore.onFullPictureFetched = { [weak settings] ip, path, data in
+            guard UserDefaults.standard.bool(forKey: "peopleEnabled"), FaceEngine.isSupportedPlatform else { return }
+            Task.detached(priority: .utility) {
+                let profile = await MainActor.run { settings?.frameProfiles.first { $0.deviceIP == ip }?.id }
+                let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+                guard let profile, parts.count >= 3, parts[0] == "gallerys" else { return }
+                let gallery = parts[1]
+                let url = FramePhotoCache.fileURL(profile: profile, gallery: gallery, filename: (path as NSString).lastPathComponent)
+                guard !FileManager.default.fileExists(atPath: url.path),
+                      let image = frameDisplayImage(data: data, path: path, maxPixelSize: 1400),
+                      let jpeg = ImageCanvas.jpegData(image, quality: 0.85) else { return }
+                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                guard (try? jpeg.write(to: url)) != nil else { return }
+                await MainActor.run { PeopleModel.shared.enqueue([(url, FaceScanner.frameSource(profile: profile))]) }
+            }
+        }
+    }
+
+    /// Queues pictures and scans them a few seconds later, in one go, so a run of them
+    /// arriving while you scroll a gallery becomes one scan rather than many.
+    private func enqueue(_ items: [(url: URL, source: String)]) {
+        pendingScans += items
+        guard drainTask == nil else { return }
+        drainTask = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            drainTask = nil
+            drainPending()
+        }
+    }
+
+    private func drainPending() {
+        guard !isScanning, !pendingScans.isEmpty else { return }
+        let items = pendingScans
+        pendingScans = []
+        let fresh = items.filter { openStore()?.hasPath($0.url.path) != true }
+        guard !fresh.isEmpty else { return }
+        run(phase: "Scanning new photos") { [weak self] scanner in
+            for source in Set(fresh.map(\.source)) {
+                try await scanner.scan(files: fresh.filter { $0.source == source }.map(\.url), source: source) { update in
+                    Task { @MainActor in self?.report(update) }
+                }
+            }
+        }
+    }
+
+    /// Scans the pictures already saved from the frame, without contacting the frame at all.
+    func scanSavedFramePictures(controller: PhotoController) {
+        let profile = controller.settings.activeFrameProfileID
+        run(phase: "Scanning pictures saved from the frame") { [weak self] scanner in
+            let files = FramePhotoCache.files(profile: profile)
+            try await scanner.scan(files: files, source: FaceScanner.frameSource(profile: profile)) { update in
+                Task { @MainActor in self?.report(update) }
+            }
         }
     }
 
@@ -94,6 +356,7 @@ final class PeopleModel: ObservableObject {
 
     func deleteAll() {
         try? openStore()?.deleteAll()
+        FramePhotoCache.removeAll()
         reload()
     }
 }
@@ -104,7 +367,7 @@ final class PeopleModel: ObservableObject {
 struct PeopleView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var controller: PhotoController
-    @StateObject private var model = PeopleModel()
+    @ObservedObject private var model = PeopleModel.shared
     @State private var selected: Int64?
     @State private var confirmDelete = false
     @State private var showIgnored = false
@@ -135,9 +398,15 @@ struct PeopleView: View {
                 if model.isScanning {
                     Button("Stop") { model.cancel() }
                 } else {
-                    Button(model.photosScanned == 0 ? "Scan Local Folder" : "Scan for New Photos") {
-                        model.scan(folder: settings.randomFolderPath)
+                    Menu {
+                        Button("Local Folder") { model.scanLocal(folder: settings.randomFolderPath) }
+                        Button("Pictures Already Saved from the Frame") { model.scanSavedFramePictures(controller: controller) }
+                        Divider()
+                        Button("Fetch More Photos from the Frame…") { model.scanFrame(controller: controller) }
+                    } label: {
+                        Label(model.photosScanned == 0 ? "Scan Photos" : "Scan for New Photos", systemImage: "person.crop.rectangle.stack")
                     }
+                    .menuStyle(.borderedButton).fixedSize()
                     .disabled(!model.isSupported)
                     if model.ignoredCount > 0 {
                         Button("Ignored (\(model.ignoredCount))") { selected = nil; showIgnored = true }
@@ -150,11 +419,14 @@ struct PeopleView: View {
             }
             if let progress = model.progress, model.isScanning {
                 ProgressView(value: Double(progress.scanned), total: Double(max(1, progress.total)))
-                Text("\(progress.scanned) of \(progress.total) photos · \(progress.faces) faces found")
+                Text("\(model.phase): \(progress.scanned) of \(progress.total) photos\(progress.faces > 0 ? " · \(progress.faces) faces found" : "")")
                     .font(.caption).foregroundStyle(.secondary)
+            } else if model.isScanning {
+                ProgressView().controlSize(.small)
+                Text(model.phase + "…").font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(model.photosScanned == 0
-                     ? "Finds the faces in your local photo folder and groups them by person, then you name each one. Nothing leaves this Mac."
+                     ? "Finds the faces in your photos (the local folder, the photos on the frame, and photos you drop into the app) and groups them by person, then you name each one. Nothing leaves this Mac."
                      : "\(model.photosScanned) photos scanned · \(model.people.count) people")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -287,7 +559,7 @@ struct PersonDetailView: View {
             .padding(.horizontal, 16).padding(.top, 12)
 
             HStack(spacing: 10) {
-                Button { showRandomPicker = true } label: { Label("Random Photo of \(person.name ?? "Them")", systemImage: "shuffle") }
+                Button { randomPhoto() } label: { Label("Random Photo of \(person.name ?? "Them")", systemImage: "shuffle") }
                     .buttonStyle(.borderedProminent)
                     .disabled(controller.isBusy || photos.isEmpty)
                 Button { sendSelected() } label: { Label("Show Selected on Frame", systemImage: "rectangle.on.rectangle") }
@@ -308,7 +580,9 @@ struct PersonDetailView: View {
                             .onTapGesture { selectedPath = photo.path }
                             .contextMenu {
                                 Button("Show on Frame") { send(photo.path) }
-                                Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: photo.path)]) }
+                                if FramePhotoCache.frameLocation(ofCachePath: photo.path) == nil {
+                                    Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: photo.path)]) }
+                                }
                                 Button("Use as Picture for \(person.name ?? "This Group")") {
                                     if let face = photo.faceIDs.first { model.setCover(person: person.id, face: face) }
                                 }
@@ -330,8 +604,17 @@ struct PersonDetailView: View {
         .onChange(of: person.photoCount) { _ in loadPhotos() }
         .sheet(isPresented: $showRandomPicker) {
             LocalFolderCandidatePickerSheet(controller: controller,
-                                            source: .people(photos.map { URL(fileURLWithPath: $0.path) }, name: person.name ?? "this person"))
+                                            source: .people(localPhotos, name: person.name ?? "this person"))
         }
+    }
+
+    private var localPhotos: [URL] {
+        photos.filter { FramePhotoCache.frameLocation(ofCachePath: $0.path) == nil }.map { URL(fileURLWithPath: $0.path) }
+    }
+
+    /// Three photos of them to choose from; if every photo of them came from the frame, one of those is shown directly.
+    private func randomPhoto() {
+        if !localPhotos.isEmpty { showRandomPicker = true } else if let pick = photos.randomElement() { send(pick.path) }
     }
 
     private func loadPhotos() {
@@ -361,6 +644,18 @@ struct PersonDetailView: View {
     private func send(_ path: String) {
         guard !isSending else { return }
         isSending = true
+        // A picture that came from the frame is already there: show it as it is.
+        if let location = FramePhotoCache.frameLocation(ofCachePath: path) {
+            Task {
+                if location.profile == controller.settings.activeFrameProfileID {
+                    await controller.showImageAtPath(location.devicePath)
+                } else {
+                    controller.statusText = "That picture is on a different frame. Switch to it first."
+                }
+                isSending = false
+            }
+            return
+        }
         Task {
             controller.prepareBrowsedImage(url: URL(fileURLWithPath: path))
             while controller.localFolderCandidates.isEmpty && controller.isBusy {

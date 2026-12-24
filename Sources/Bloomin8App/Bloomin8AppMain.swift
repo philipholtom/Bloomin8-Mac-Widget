@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let images = urls.filter { ImageFolder.imageFileExtensions.contains($0.pathExtension.lowercased()) }
         guard !images.isEmpty else { return }
         Task { @MainActor in
+            PeopleModel.shared.enqueueDropped(images)
             IncomingFiles.shared.urls = images
             NSApp.activate(ignoringOtherApps: true)
             if NSApp.windows.filter({ $0.isVisible }).isEmpty { openWindowAction?() }

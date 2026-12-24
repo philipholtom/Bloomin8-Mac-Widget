@@ -66,6 +66,7 @@ struct RootView: View {
         .toolbar { toolbarContent }
         .navigationTitle(activeSource.title)
         .task {
+            PeopleModel.shared.installFrameHook(settings: settings)
             guard !settings.deviceIP.isEmpty else {
                 showSettings = true
                 return

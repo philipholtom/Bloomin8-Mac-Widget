@@ -1094,6 +1094,16 @@ public final class PhotoController: ObservableObject {
         return names.map { "/gallerys/\(gallery)/\($0)" }
     }
 
+    /// Every gallery on the frame, by name.
+    public func frameGalleryNames() async throws -> [String] {
+        try await withWakeRetry { try await client.fetchGalleryList(ip: settings.deviceIP) }
+    }
+
+    /// The picture file stored on the frame at `devicePath`, exactly as stored.
+    public func frameImageData(devicePath: String) async throws -> Data {
+        try await withWakeRetry { try await client.fetchImageData(ip: settings.deviceIP, path: devicePath) }
+    }
+
     public func loadPlaylists() async throws -> [BloominClient.PlaylistSummary] {
         try await withWakeRetry { try await client.fetchPlaylists(ip: settings.deviceIP) }
     }

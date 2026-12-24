@@ -10,9 +10,15 @@ public final class FaceScanner: @unchecked Sendable {
         public var faces: Int
         public var current: String
         public var finished: Bool
+
+        public init(scanned: Int, total: Int, faces: Int, current: String, finished: Bool) {
+            self.scanned = scanned; self.total = total; self.faces = faces; self.current = current; self.finished = finished
+        }
     }
 
     public static let localSource = "local"
+    public static let droppedSource = "dropped"
+    public static func frameSource(profile: UUID) -> String { "frame:\(profile.uuidString)" }
 
     private let store: PeopleStore
     private let workerURL: URL
@@ -28,11 +34,16 @@ public final class FaceScanner: @unchecked Sendable {
 
     /// Scans `folder`. `progress` is called as it goes. Throws if the face
     /// worker can't start; stops quietly when the task is cancelled.
-    public func scan(folder: URL, progress: @escaping @Sendable (Progress) -> Void) async throws {
-        let source = Self.localSource
+    /// With `forgetMissing`, photos of the local library no longer in `folder` are forgotten:
+    /// only right when `folder` is the whole library, not one folder inside it.
+    public func scan(folder: URL, forgetMissing: Bool = true, progress: @escaping @Sendable (Progress) -> Void) async throws {
         let all = await Task.detached(priority: .utility) { ImageFolder.enumerateImages(in: folder) }.value
-        store.prune(source: source, keeping: Set(all.map(\.path)))
+        if forgetMissing { store.prune(source: Self.localSource, keeping: Set(all.map(\.path))) }
+        try await scan(files: all, source: Self.localSource, progress: progress)
+    }
 
+    /// Scans exactly these photos under `source`, skipping any already scanned and unchanged.
+    public func scan(files all: [URL], source: String, progress: @escaping @Sendable (Progress) -> Void) async throws {
         // What's new or changed.
         var pending: [(url: URL, mtime: Double, size: Int)] = []
         for url in all {

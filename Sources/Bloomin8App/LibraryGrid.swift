@@ -17,6 +17,7 @@ struct LibraryGrid: View {
     /// confirmed regardless of whether it's one image or a whole selection.
     @State private var pendingDeletion: [LibraryItem]?
     @State private var pendingMove: [LibraryItem]?
+    @State private var inspectTarget: InspectTarget?
     @State private var cropTarget: LibraryItem?
     @State private var isDropTargeted = false
     @State private var showPhotosPicker = false
@@ -53,6 +54,9 @@ struct LibraryGrid: View {
         .safeAreaInset(edge: .bottom) { countBar }
         .sheet(isPresented: $showPhotosPicker) {
             LocalFolderCandidatePickerSheet(controller: controller, source: photosPickerSource)
+        }
+        .sheet(item: $inspectTarget) { target in
+            InspectFacesSheet(target: target)
         }
         .sheet(item: $videoForFramePicker) { item in
             if let url = item.url {
@@ -199,6 +203,13 @@ struct LibraryGrid: View {
                         .padding(.horizontal, 12)
                     } header: {
                         Text(group.label)
+                            .contextMenu {
+                                Button("Find Faces in This Folder") {
+                                    PeopleModel.shared.scanFolder(URL(fileURLWithPath: group.id, isDirectory: true))
+                                    controller.statusText = "Finding faces in “\(group.label)”. Progress is on the People screen."
+                                }
+                                .disabled(!PeopleModel.shared.isSupported)
+                            }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 12)
@@ -253,6 +264,9 @@ struct LibraryGrid: View {
             Button("Send to Frame") { send(item) }
             if item.url != nil {
                 Button("Crop & Send…") { cropTarget = item }
+            }
+            if (item.url != nil || item.devicePath != nil) && PeopleModel.shared.isSupported {
+                Button("Inspect Faces…") { inspectFaces(item) }
             }
         }
 
@@ -315,6 +329,22 @@ struct LibraryGrid: View {
         }
     }
 
+    private func inspectFaces(_ item: LibraryItem) {
+        if let url = item.url {
+            inspectTarget = PeopleModel.shared.target(for: url, settings: settings)
+        } else if let path = item.devicePath {
+            Task {
+                controller.statusText = "Fetching the picture from the frame…"
+                if let target = await PeopleModel.shared.frameTarget(devicePath: path, controller: controller) {
+                    controller.statusText = ""
+                    inspectTarget = target
+                } else {
+                    controller.statusText = "Couldn't get that picture from the frame."
+                }
+            }
+        }
+    }
+
     private func send(_ item: LibraryItem) {
         Task {
             if let url = item.url {
@@ -357,6 +387,7 @@ struct LibraryGrid: View {
                 }
             }
             guard !urls.isEmpty else { return }
+            PeopleModel.shared.enqueueDropped(urls)
             await controller.uploadPhotos(urls: urls, gallery: galleryName)
             library.load(.gallery(galleryName))
         }

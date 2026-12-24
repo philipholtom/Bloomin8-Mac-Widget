@@ -14,6 +14,7 @@ public struct StoredFace: Identifiable, Equatable {
     public var photoHeight: Int
     public var personID: Int64?
     public var embedding: [Float]
+    public var ignored = false
 
     /// Shorter side of the face in pixels of the analysed photo.
     public var pixelSize: Double { min(box[2] * Double(photoWidth), box[3] * Double(photoHeight)) }
@@ -90,6 +91,11 @@ public final class PeopleStore: @unchecked Sendable {
         }
     }
 
+    /// Whether this file has been scanned under any source.
+    public func hasPath(_ path: String) -> Bool {
+        locked { !((try? query("SELECT 1 FROM photos WHERE path=? LIMIT 1", [.text(path)]) { _ in 1 }) ?? []).isEmpty }
+    }
+
     /// Records a scan, replacing any earlier one for the same photo.
     public func record(source: String, path: String, mtime: Double, size: Int, width: Int, height: Int, faces: [WorkerFace]) throws {
         try locked {
@@ -131,7 +137,7 @@ public final class PeopleStore: @unchecked Sendable {
     // MARK: - Faces and people
 
     private static let faceColumns = """
-        f.id, f.photo_id, p.path, p.source, f.x, f.y, f.w, f.h, f.score, p.width, p.height, f.person_id, f.emb
+        f.id, f.photo_id, p.path, p.source, f.x, f.y, f.w, f.h, f.score, p.width, p.height, f.person_id, f.emb, f.ignored
         """
 
     private func face(from row: Row) -> StoredFace {
@@ -140,7 +146,7 @@ public final class PeopleStore: @unchecked Sendable {
         return StoredFace(id: row.int(0), photoID: row.int(1), path: row.text(2), source: row.text(3),
                           box: [row.real(4), row.real(5), row.real(6), row.real(7)], score: Float(row.real(8)),
                           photoWidth: Int(row.int(9)), photoHeight: Int(row.int(10)),
-                          personID: row.isNull(11) ? nil : row.int(11), embedding: embedding)
+                          personID: row.isNull(11) ? nil : row.int(11), embedding: embedding, ignored: row.int(13) != 0)
     }
 
     /// Faces not yet in any person, best first.
@@ -160,6 +166,40 @@ public final class PeopleStore: @unchecked Sendable {
         locked {
             (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id=? ORDER BY f.score DESC", [.int(id)]) { face(from: $0) }) ?? []
         }
+    }
+
+    /// Every face in one photo, left to right, including ignored ones.
+    public func faces(inPhoto path: String) -> [StoredFace] {
+        locked {
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE p.path=? ORDER BY f.x", [.text(path)]) { face(from: $0) }) ?? []
+        }
+    }
+
+    /// Adds a face the scan missed (found by a close look at an area the user marked).
+    public func addFace(inPhoto path: String, face: WorkerFace) throws -> Int64 {
+        try locked {
+            guard let photoID = (try query("SELECT id FROM photos WHERE path=? LIMIT 1", [.text(path)]) { $0.int(0) }).first else {
+                throw FaceError.failed("that photo hasn't been scanned")
+            }
+            let blob = face.embedding.withUnsafeBufferPointer { Data(buffer: $0) }
+            try run("INSERT INTO faces(photo_id,x,y,w,h,score,emb) VALUES(?,?,?,?,?,?,?)",
+                    [.int(photoID), .real(face.box[0]), .real(face.box[1]), .real(face.box[2]), .real(face.box[3]),
+                     .real(Double(face.score)), .blob(blob)])
+            return sqlite3_last_insert_rowid(db)
+        }
+    }
+
+    /// Takes a face out for good (a wrong detection).
+    public func deleteFace(_ id: Int64) throws {
+        try locked {
+            try run("DELETE FROM faces WHERE id=?", [.int(id)])
+            try run("DELETE FROM people WHERE name IS NULL AND id NOT IN (SELECT DISTINCT person_id FROM faces WHERE person_id IS NOT NULL)", [])
+        }
+    }
+
+    /// Leaves a face with nobody, so grouping can place it again.
+    public func unassign(faceID: Int64) throws {
+        try locked { try run("UPDATE faces SET person_id=NULL WHERE id=?", [.int(faceID)]) }
     }
 
     public func createPerson(name: String? = nil) throws -> Int64 {

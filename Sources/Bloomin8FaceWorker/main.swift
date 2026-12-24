@@ -36,7 +36,7 @@ while let line = readLine(strippingNewline: true) {
     guard let request = try? JSONDecoder().decode(WorkerRequest.self, from: Data(line.utf8)) else { continue }
     autoreleasepool {
         do {
-            let analysis = try engine.analyze(path: request.path)
+            let analysis = try engine.analyze(path: request.path, region: request.region)
             send(WorkerResponse(id: request.id, ok: true, error: nil, width: analysis.width, height: analysis.height, faces: analysis.faces))
         } catch {
             send(WorkerResponse(id: request.id, ok: false, error: error.localizedDescription, width: 0, height: 0, faces: []))

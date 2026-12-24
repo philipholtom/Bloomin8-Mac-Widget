@@ -54,6 +54,11 @@ struct Sidebar: View {
                             .contextMenu {
                                 Button("Upload Photos…") { onUpload(name) }
                                 Button("Back Up Gallery…") { onBackup(name) }
+                                Button("Find Faces in This Gallery") {
+                                    PeopleModel.shared.scanFrame(controller: controller, galleries: [name])
+                                    controller.statusText = "Finding faces in “\(name)”. Progress is on the People screen."
+                                }
+                                .disabled(!PeopleModel.shared.isSupported)
                                 Button("Download Gallery…") {
                                     guard let folder = FilePicker.chooseFolder() else { return }
                                     Task { await controller.downloadGallery(name, to: folder) }

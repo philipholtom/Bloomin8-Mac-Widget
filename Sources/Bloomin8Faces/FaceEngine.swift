@@ -205,7 +205,8 @@ public final class FaceEngine: @unchecked Sendable {
 
 extension FaceEngine {
     /// Decodes the photo at `path` (upright) and finds its faces.
-    public func analyze(path: String, maxPixelSize: Int = 1600) throws -> (width: Int, height: Int, faces: [WorkerFace]) {
+    public func analyze(path: String, maxPixelSize: Int = 1600, region: [Double]? = nil) throws -> (width: Int, height: Int, faces: [WorkerFace]) {
+        if let region, region.count == 4 { return try analyzeRegion(path: path, region: region) }
         guard let image = loadUprightCGImage(at: URL(fileURLWithPath: path), maxPixelSize: maxPixelSize) else {
             throw FaceError.failed("couldn't read the photo")
         }
@@ -218,6 +219,35 @@ extension FaceEngine {
                 score: face.score, embedding: embedding)
         }
         return (image.width, image.height, faces)
+    }
+}
+
+extension FaceEngine {
+    /// A close look at one area of a photo, for a face the full-photo pass missed. The area is
+    /// cut out at high resolution with some room around it, so small faces are seen large.
+    /// Returns the face nearest the middle of the area, in whole-photo fractions.
+    func analyzeRegion(path: String, region: [Double]) throws -> (width: Int, height: Int, faces: [WorkerFace]) {
+        guard let image = loadUprightCGImage(at: URL(fileURLWithPath: path), maxPixelSize: 4000) else {
+            throw FaceError.failed("couldn't read the photo")
+        }
+        let w = Double(image.width), h = Double(image.height)
+        let drawn = CGRect(x: region[0] * w, y: region[1] * h, width: region[2] * w, height: region[3] * h)
+        let padded = drawn.insetBy(dx: -drawn.width * 0.3, dy: -drawn.height * 0.3)
+            .intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
+        guard padded.width >= 16, padded.height >= 16, let crop = image.cropping(to: padded) else {
+            throw FaceError.failed("that area is too small")
+        }
+        let centre = CGPoint(x: drawn.midX - padded.minX, y: drawn.midY - padded.minY)
+        let found = try faces(in: crop, minScore: 0.4).filter { $0.embedding != nil }
+        guard let best = found.min(by: { hypot($0.box.midX - centre.x, $0.box.midY - centre.y) < hypot($1.box.midX - centre.x, $1.box.midY - centre.y) }),
+              let embedding = best.embedding else {
+            return (image.width, image.height, [])
+        }
+        let face = WorkerFace(
+            box: [(padded.minX + best.box.minX) / w, (padded.minY + best.box.minY) / h, best.box.width / w, best.box.height / h],
+            landmarks: best.landmarks.flatMap { [(padded.minX + Double($0.x)) / w, (padded.minY + Double($0.y)) / h] },
+            score: best.score, embedding: embedding)
+        return (image.width, image.height, [face])
     }
 }
 
