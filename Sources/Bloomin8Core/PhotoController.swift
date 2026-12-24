@@ -662,6 +662,14 @@ public final class PhotoController: ObservableObject {
         }
     }
 
+    /// Said when the Bluetooth wake pulse went through but the frame still isn't on Wi-Fi.
+    /// The pulse only wakes a sleeping frame; one whose Wi-Fi has hung needs more.
+    public static let wifiDidNotReturnMessage = "The frame answered over Bluetooth, but its Wi-Fi didn't come back. Its Wi-Fi may be stuck: try waking it with the official app, or power-cycle it (unplug it for about 10 seconds)."
+
+    struct FrameWifiDidNotReturn: LocalizedError {
+        var errorDescription: String? { PhotoController.wifiDidNotReturnMessage }
+    }
+
     /// Sends a Bluetooth wake pulse on demand (e.g. from a button or menu item),
     /// independent of any HTTP call failing first.
     @discardableResult
@@ -674,10 +682,17 @@ public final class PhotoController: ObservableObject {
         defer { isBusy = false }
         statusText = "Sending Bluetooth wake pulse to '\(settings.bleDeviceName)'..."
         let woke = await bleWaker.wake(deviceName: settings.bleDeviceName)
-        statusText = woke
-            ? "Wake pulse sent."
-            : "Couldn't find '\(settings.bleDeviceName)' over Bluetooth — is it powered on and nearby?"
-        return woke
+        guard woke else {
+            statusText = "Couldn't find '\(settings.bleDeviceName)' over Bluetooth — is it powered on and nearby?"
+            return false
+        }
+        statusText = "Wake pulse sent — waiting for the frame to come online…"
+        if await waitUntilReachable(maxWait: 30) {
+            statusText = "Frame is awake."
+            return true
+        }
+        statusText = Self.wifiDidNotReturnMessage
+        return false
     }
 
     /// Runs `operation`; if it fails with a connectivity error (the frame is
@@ -691,7 +706,10 @@ public final class PhotoController: ObservableObject {
             statusText = "Frame unreachable — sending Bluetooth wake pulse..."
             guard await bleWaker.wake(deviceName: settings.bleDeviceName) else { throw error }
             statusText = "Wake pulse sent — waiting for frame to come online..."
-            guard await waitUntilReachable() else { throw error }
+            guard await waitUntilReachable() else {
+                statusText = Self.wifiDidNotReturnMessage
+                throw FrameWifiDidNotReturn()
+            }
             return try await operation()
         }
     }
@@ -704,7 +722,7 @@ public final class PhotoController: ObservableObject {
         statusText = "Frame is asleep — waking it over Bluetooth…"
         guard await bleWaker.wake(deviceName: settings.bleDeviceName) else { return }
         statusText = "Waiting for the frame to come online…"
-        _ = await waitUntilReachable()
+        if !(await waitUntilReachable()) { statusText = Self.wifiDidNotReturnMessage }
     }
 
     private func waitUntilReachable(maxWait: TimeInterval = 45) async -> Bool {
