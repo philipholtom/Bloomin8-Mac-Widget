@@ -11,6 +11,7 @@ struct LibraryGrid: View {
     /// A video the user tapped, awaiting the frame-picker sheet. Videos
     /// aren't sent directly — there's no single "the" frame to upload — so a
     /// tap here bypasses `library.selection`/Send entirely.
+    @State private var confirmClearFavorites = false
     @State private var videoForFramePicker: LibraryItem?
     /// Items awaiting the "delete from frame" confirmation — non-nil shows
     /// the alert. A destructive, one-way action on the device, so it's
@@ -450,10 +451,24 @@ struct LibraryGrid: View {
                 .help(library.currentSource == .favorites ? "Back to the order you favourited them in" : "Back to folder order")
             }
             Spacer()
+            if library.currentSource == .favorites, !settings.favoriteImagePaths.isEmpty {
+                Text("\(settings.favoriteImagePaths.count) favourites").font(.caption).foregroundStyle(.secondary)
+                Button(role: .destructive) { confirmClearFavorites = true } label: {
+                    Label("Clear Favourites…", systemImage: "star.slash")
+                }
+                .help("Remove every photo from Favourites. The photos themselves aren't touched.")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(.bar)
+        .confirmationDialog("Clear all favourites?", isPresented: $confirmClearFavorites) {
+            Button("Clear \(settings.favoriteImagePaths.count) Favourites", role: .destructive) {
+                settings.favoriteImagePaths = []
+            }
+        } message: {
+            Text("They're only removed from the Favourites list. The photos stay where they are.")
+        }
     }
 
     // MARK: - Apple Photos header

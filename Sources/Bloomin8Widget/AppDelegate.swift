@@ -156,6 +156,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // The Photos "on this day" pick needs the app's Photos access.
                 guard let c = settings.storedActiveProfile()?.scheduledContent, c.isEnabled, !c.days.isEmpty,
                       c.sourceID != ScheduledContent.onThisDayPhotosSourceID,
+                      // Photos of a person come from the app's face catalog.
+                      c.sourceID != ScheduledContent.personPhotoSourceID,
+                      c.sourceID != ScheduledContent.favoritesSourceID,
                       // Calendar access is granted per app; without it here, leave the agenda to the app.
                       (c.sourceID != AgendaSource.sourceID && c.sourceID != MorningDashboardSource.sourceID) || AgendaCalendars.isAuthorized else { return nil }
                 return ScheduleTiming(days: c.days, timeMinutes: c.timeMinutes)

@@ -9,6 +9,11 @@ public struct ScheduledContent: Codable, Equatable {
     /// this day in an earlier year. Handled by the windowed app, which owns
     /// the Photos access.
     public static let onThisDayPhotosSourceID = "photos.onThisDay"
+    /// Also not a `ContentSource`: a random photo of one person from the People catalog.
+    /// Handled by the windowed app, which owns the face catalog.
+    /// A random photo from this frame's Favourites (handled by the windowed app).
+    public static let favoritesSourceID = "favorites.random"
+    public static let personPhotoSourceID = "people.person"
 
     public var isEnabled: Bool
     /// `ContentSource.id` — see `ContentSources.all`.
@@ -20,18 +25,26 @@ public struct ScheduledContent: Codable, Equatable {
     /// For a source that has a "today" item (`TodayContentSource` — NASA's
     /// actual picture of the day), show that rather than a random one.
     public var useToday: Bool
+    /// Which person, when `sourceID` is `personPhotoSourceID` (an ID in the People catalog).
+    public var personID: Int64?
+    /// A second person who must be in the same photo.
+    public var otherPersonID: Int64?
 
     public init(
         isEnabled: Bool = true,
         sourceID: String = "apod",
         timeMinutes: Int = 7 * 60,
         days: Set<Weekday> = Set(Weekday.allCases),
-        useToday: Bool = true
+        useToday: Bool = true,
+        personID: Int64? = nil,
+        otherPersonID: Int64? = nil
     ) {
         self.isEnabled = isEnabled
         self.sourceID = sourceID
         self.timeMinutes = timeMinutes
         self.days = days
         self.useToday = useToday
+        self.personID = personID
+        self.otherPersonID = otherPersonID
     }
 }

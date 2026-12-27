@@ -1,6 +1,7 @@
 import Bloomin8Core
 import Bloomin8Faces
 import AppKit
+import Combine
 import SwiftUI
 
 /// The frame stopped answering partway through a scan.
@@ -33,6 +34,7 @@ final class PeopleModel: ObservableObject {
     static let shared = PeopleModel()
 
     @Published var people: [PersonSummary] = []
+    @Published var suggestions: [MergeSuggestion] = []
     @Published var progress: FaceScanner.Progress?
     @Published var isScanning = false
     @Published var phase = ""
@@ -50,10 +52,14 @@ final class PeopleModel: ObservableObject {
     private static let enabledKey = "peopleEnabled"
     private var isEnabled: Bool { UserDefaults.standard.bool(forKey: Self.enabledKey) }
 
+    /// A catalog handle for the rendering threads (the store locks internally).
+    nonisolated(unsafe) static let captionStore: PeopleStore? = try? PeopleStore()
+
     func openStore() -> PeopleStore? {
         if let store { return store }
         do {
             store = try PeopleStore()
+            store?.setHidden(sources: lastHiddenSources, pathPrefixes: lastHiddenPrefixes)
         } catch {
             message = error.localizedDescription
         }
@@ -63,6 +69,7 @@ final class PeopleModel: ObservableObject {
     func reload() {
         guard let store = openStore() else { return }
         people = store.people()
+        suggestions = store.mergeSuggestions()
         photosScanned = store.scannedPhotoCount()
         ignoredCount = store.ignoredCount()
     }
@@ -261,9 +268,67 @@ final class PeopleModel: ObservableObject {
         enqueue(urls.map { ($0, FaceScanner.droppedSource) })
     }
 
+    private var lockWatchers: [AnyCancellable] = []
+
+    /// Hides photos that are behind a lock (the Local Folder, a locked gallery, or everything
+    /// while People itself is locked) from People, and shows them again once unlocked.
+    func trackLocks(settings: AppSettings, controller: PhotoController) {
+        guard lockWatchers.isEmpty else { return }
+        let refresh = { [weak self, weak settings, weak controller] in
+            // objectWillChange fires before the value changes, so look one turn later.
+            DispatchQueue.main.async {
+                guard let self, let settings, let controller else { return }
+                self.applyLocks(settings: settings, controller: controller)
+            }
+        }
+        lockWatchers = [
+            settings.objectWillChange.sink { _ in refresh() },
+            controller.objectWillChange.sink { _ in refresh() },
+        ]
+        applyLocks(settings: settings, controller: controller)
+    }
+
+    private var lastHidden = ""
+    private var lastHiddenSources = Set<String>()
+    private var lastHiddenPrefixes: [String] = []
+
+    private func applyLocks(settings: AppSettings, controller: PhotoController) {
+        var sources = Set<String>()
+        var prefixes: [String] = []
+        let folderLocked = settings.isSourceLocked("localFolder") && !controller.isLocalFolderUnlocked
+        let peopleLocked = settings.isSourceLocked("people") && !controller.isLocalFolderUnlocked
+        if folderLocked || peopleLocked { sources.insert(FaceScanner.localSource) }
+        if peopleLocked {
+            sources.insert(FaceScanner.droppedSource)
+            prefixes.append(FramePhotoCache.root.path + "/")
+        } else {
+            for profile in settings.frameProfiles {
+                for tab in profile.tabs where tab.isLocked && !controller.unlockedTabIDs.contains(tab.id) {
+                    for gallery in tab.galleryNames {
+                        prefixes.append(FramePhotoCache.directory(profile: profile.id).path + "/" + gallery + "/")
+                    }
+                }
+            }
+        }
+        let signature = sources.sorted().joined(separator: ",") + "|" + prefixes.sorted().joined(separator: ",")
+        guard signature != lastHidden else { return }
+        lastHidden = signature
+        lastHiddenSources = sources
+        lastHiddenPrefixes = prefixes
+        Self.captionStore?.setHidden(sources: sources, pathPrefixes: prefixes)
+        store?.setHidden(sources: sources, pathPrefixes: prefixes)
+        reload()
+    }
+
     /// Keeps a bigger copy of every picture the app fetches from the frame anyway (when you
     /// open a gallery), and scans it later. The frame is never asked for anything extra.
     func installFrameHook(settings: AppSettings) {
+        // Names under Polaroid / Gallery captions come from the catalog, only in this app.
+        FaceFocus.provider = { path in Self.captionStore?.faceCentre(inPhoto: path) }
+        FrameCaption.namesProvider = { path in
+            guard let store = Self.captionStore else { return [] }
+            return store.personNames(inPhoto: path)
+        }
         DeviceThumbnailStore.onFullPictureFetched = { [weak settings] ip, path, data in
             guard UserDefaults.standard.bool(forKey: "peopleEnabled"), FaceEngine.isSupportedPlatform else { return }
             Task.detached(priority: .utility) {
@@ -320,10 +385,83 @@ final class PeopleModel: ObservableObject {
         }
     }
 
+    /// Shows a random photo of this person on the active frame. Pictures from this frame are
+    /// shown as they are; photos on this Mac are rendered and sent like any other photo.
+    /// Returns false (with a message in the controller's status line) if it couldn't.
+    @discardableResult
+    func showRandomPhoto(of personID: Int64, together otherID: Int64? = nil, controller: PhotoController) async -> Bool {
+        guard let store = openStore() else { return false }
+        let active = controller.settings.activeFrameProfileID
+        enum Pick { case frame(String), local(URL) }
+        var pool: [Pick] = []
+        if let otherID {
+            for path in store.photoPaths(withAll: [personID, otherID]) where FileManager.default.fileExists(atPath: path) {
+                if let location = FramePhotoCache.frameLocation(ofCachePath: path) {
+                    if location.profile == active { pool.append(.frame(location.devicePath)) }
+                } else {
+                    pool.append(.local(URL(fileURLWithPath: path)))
+                }
+            }
+        } else {
+            let photos = store.photos(ofPerson: personID)
+            pool = photos.frame.filter { $0.profile == active }.map { .frame($0.devicePath) }
+            pool += photos.local.map { .local($0) }
+        }
+        guard !pool.isEmpty else {
+            controller.statusText = otherID == nil ? "No photos of that person are available." : "No photos with both of them are available."
+            return false
+        }
+        // Prefer photos not shown lately.
+        let freshLocal = Set(RecentPicks.fresh(pool.compactMap { if case .local(let u) = $0 { return u } else { return nil } }, needed: 1).map(\.path))
+        let ordered = pool.filter { if case .local(let u) = $0 { return freshLocal.contains(u.path) } else { return true } }
+        for pick in (ordered.isEmpty ? pool : ordered).shuffled().prefix(5) {
+            switch pick {
+            case .frame(let devicePath):
+                await controller.showImageAtPath(devicePath)
+                return true
+            case .local(let url):
+                controller.prepareBrowsedImage(url: url)
+                while controller.localFolderCandidates.isEmpty && controller.isBusy {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if let candidate = controller.localFolderCandidates.first {
+                    RecentPicks.note([url])
+                    await controller.confirmLocalFolderCandidate(candidate)
+                    controller.cancelLocalFolderCandidate()
+                    return true
+                }
+            }
+        }
+        controller.statusText = "Couldn't read any photo of that person."
+        return false
+    }
+
+    /// Names for choosing a person in a menu.
+    func displayName(of id: Int64?) -> String? {
+        guard let id else { return nil }
+        return people.first { $0.id == id }?.name
+    }
+
     func cancel() { task?.cancel() }
 
     func rename(_ id: Int64, to name: String) {
         try? openStore()?.rename(person: id, to: name)
+        reload()
+    }
+
+    /// The name of the named person this unnamed group most resembles, if any.
+    func nameGuess(for id: Int64) -> String? {
+        suggestions.first { $0.suggestedName?.for.id == id }?.suggestedName?.name
+    }
+
+    func keepApart(_ a: Int64, _ b: Int64) {
+        try? openStore()?.keepApart(a, b)
+        reload()
+    }
+
+    /// Accepts a suggestion: the unnamed group (or the smaller) joins the one to keep.
+    func accept(_ suggestion: MergeSuggestion) {
+        try? openStore()?.merge(suggestion.other.id, into: suggestion.keep.id)
         reload()
     }
 
@@ -371,6 +509,7 @@ struct PeopleView: View {
     @State private var selected: Int64?
     @State private var confirmDelete = false
     @State private var showIgnored = false
+    @State private var showSuggestions = false
     @State private var groupToIgnore: PersonSummary?
 
     var body: some View {
@@ -381,6 +520,8 @@ struct PeopleView: View {
                 unsupported
             } else if showIgnored {
                 IgnoredFacesView(model: model, onBack: { showIgnored = false })
+            } else if showSuggestions {
+                SuggestionsView(model: model, onBack: { showSuggestions = false })
             } else if let id = selected, let person = model.people.first(where: { $0.id == id }) {
                 PersonDetailView(model: model, controller: controller, person: person, others: model.people.filter { $0.id != id }, onBack: { selected = nil })
             } else {
@@ -408,6 +549,9 @@ struct PeopleView: View {
                     }
                     .menuStyle(.borderedButton).fixedSize()
                     .disabled(!model.isSupported)
+                    if !model.suggestions.isEmpty {
+                        Button("Suggestions (\(model.suggestions.count))") { selected = nil; showSuggestions = true }
+                    }
                     if model.ignoredCount > 0 {
                         Button("Ignored (\(model.ignoredCount))") { selected = nil; showIgnored = true }
                     }
@@ -469,6 +613,9 @@ struct PeopleView: View {
                             Text(person.name ?? "Unnamed").font(.callout.weight(.medium))
                                 .foregroundStyle(person.name == nil ? .secondary : .primary).lineLimit(1)
                             Text("\(person.photoCount) photos").font(.caption).foregroundStyle(.secondary)
+                            if person.name == nil, let guess = model.nameGuess(for: person.id) {
+                                Text("Maybe \(guess)?").font(.caption2).foregroundStyle(.tint)
+                            }
                         }
                         .contentShape(Rectangle())
                         // A plain tap gesture, not a Button: Buttons in a lazy grid drop clicks on this SDK.
@@ -531,6 +678,16 @@ struct PersonDetailView: View {
     @State private var showRandomPicker = false
     @State private var isSending = false
     @State private var confirmIgnore = false
+    @State private var showPlaylist = false
+
+    private func favouriteAll() {
+        let paths = (model.openStore()?.photos(ofPerson: person.id).local ?? []).map(\.path)
+        var favourites = controller.settings.favoriteImagePaths
+        let added = paths.filter { !favourites.contains($0) }
+        favourites.append(contentsOf: added)
+        controller.settings.favoriteImagePaths = favourites
+        controller.statusText = added.isEmpty ? "Those photos are already in Favourites." : "Added \(added.count) photo\(added.count == 1 ? "" : "s") to Favourites."
+    }
 
     private var displayName: String { (person.name?.isEmpty == false ? person.name! : "this person") }
 
@@ -564,6 +721,20 @@ struct PersonDetailView: View {
                     .disabled(controller.isBusy || photos.isEmpty)
                 Button { sendSelected() } label: { Label("Show Selected on Frame", systemImage: "rectangle.on.rectangle") }
                     .disabled(selectedPath == nil || controller.isBusy || isSending)
+                Menu {
+                    ForEach(others.filter { $0.name != nil }.prefix(40)) { other in
+                        Button(other.name ?? "") {
+                            Task { await model.showRandomPhoto(of: person.id, together: other.id, controller: controller) }
+                        }
+                    }
+                } label: { Label("Random Photo Together With…", systemImage: "person.2") }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .disabled(controller.isBusy || photos.isEmpty || !others.contains { $0.name != nil })
+                Button { favouriteAll() } label: { Label("Add Photos to Favourites", systemImage: "star") }
+                    .help("Adds every photo of them that's on this Mac to Favourites")
+                    .disabled(photos.isEmpty)
+                Button { showPlaylist = true } label: { Label("Make Frame Playlist…", systemImage: "play.rectangle.on.rectangle") }
+                    .disabled(controller.isBusy || photos.isEmpty)
                 Text("\(person.photoCount) photos").font(.caption).foregroundStyle(.secondary)
                 Spacer()
             }
@@ -602,6 +773,9 @@ struct PersonDetailView: View {
         }
         .onAppear { name = person.name ?? ""; loadPhotos() }
         .onChange(of: person.photoCount) { _ in loadPhotos() }
+        .sheet(isPresented: $showPlaylist) {
+            PersonPlaylistSheet(person: person, controller: controller, model: model)
+        }
         .sheet(isPresented: $showRandomPicker) {
             LocalFolderCandidatePickerSheet(controller: controller,
                                             source: .people(localPhotos, name: person.name ?? "this person"))
@@ -730,4 +904,180 @@ struct IgnoredFacesView: View {
     }
 
     private func load() { faces = model.openStore()?.ignoredFaces() ?? [] }
+}
+
+/// Chooses who the scheduled "photo of a person" shows.
+struct SchedulePersonPicker: View {
+    @ObservedObject var settings: AppSettings
+    @ObservedObject private var model = PeopleModel.shared
+
+    private var named: [PersonSummary] { model.people.filter { $0.name != nil } }
+
+    var body: some View {
+        Group {
+            if named.isEmpty {
+                Text("Name someone on the People screen first, then choose them here.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Picker("Who", selection: Binding(
+                    get: { settings.scheduledContent?.personID ?? -1 },
+                    set: { settings.scheduledContent?.personID = $0 == -1 ? nil : $0 }
+                )) {
+                    Text("Choose…").tag(Int64(-1))
+                    ForEach(named) { person in Text(person.name ?? "").tag(person.id) }
+                }
+                Picker("Together with", selection: Binding(
+                    get: { settings.scheduledContent?.otherPersonID ?? -1 },
+                    set: { settings.scheduledContent?.otherPersonID = $0 == -1 ? nil : $0 }
+                )) {
+                    Text("Nobody in particular").tag(Int64(-1))
+                    ForEach(named.filter { $0.id != settings.scheduledContent?.personID }) { person in Text(person.name ?? "").tag(person.id) }
+                }
+            }
+        }
+        .onAppear { model.reload() }
+    }
+}
+
+/// Makes a playlist on the frame from someone's photos.
+struct PersonPlaylistSheet: View {
+    let person: PersonSummary
+    @ObservedObject var controller: PhotoController
+    @ObservedObject var model: PeopleModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var seconds = 300
+    @State private var maxCount = 30
+    @State private var uploadLocal = false
+    @State private var playNow = true
+    @State private var working = false
+    @State private var message: String?
+
+    private var photos: PersonPhotos { model.openStore()?.photos(ofPerson: person.id) ?? PersonPhotos() }
+    private var onFrame: Int { photos.frame.filter { $0.profile == controller.settings.activeFrameProfileID }.count }
+
+    var body: some View {
+        let counts = photos
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Frame playlist of \(person.name ?? "this person")").font(.headline)
+            Text("A playlist runs on the frame by itself, one picture after another.")
+                .font(.caption).foregroundStyle(.secondary)
+            TextField("Playlist name", text: $name).textFieldStyle(.roundedBorder)
+            Picker("Each picture for", selection: $seconds) {
+                Text("1 minute").tag(60); Text("5 minutes").tag(300); Text("15 minutes").tag(900)
+                Text("30 minutes").tag(1800); Text("1 hour").tag(3600)
+            }
+            Stepper("Up to \(maxCount) pictures", value: $maxCount, in: 5...100, step: 5)
+            Divider()
+            Text("\(onFrame) of their pictures are already on this frame.").font(.callout)
+            if !counts.local.isEmpty {
+                Toggle("Also upload \(counts.local.count) from this Mac", isOn: $uploadLocal)
+                Text("Uploads take 10–40 seconds each and use the frame's battery. They go into a gallery called “People – \(name)”.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Toggle("Start playing it now", isOn: $playNow)
+            if let message { Text(message).font(.caption).foregroundStyle(.orange) }
+            HStack {
+                if working { ProgressView().controlSize(.small); Text(controller.statusText).font(.caption).lineLimit(1) }
+                Spacer()
+                Button("Cancel") { dismiss() }.disabled(working)
+                Button("Create Playlist") { Task { await create() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(working || name.trimmingCharacters(in: .whitespaces).isEmpty || (onFrame == 0 && !uploadLocal))
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onAppear { if name.isEmpty { name = person.name ?? "" } }
+    }
+
+    private func create() async {
+        guard let store = model.openStore() else { return }
+        working = true
+        defer { working = false }
+        let listing = store.photos(ofPerson: person.id)
+        let active = controller.settings.activeFrameProfileID
+        var paths = listing.frame.filter { $0.profile == active }.map(\.devicePath).shuffled()
+        let playlistName = name.trimmingCharacters(in: .whitespaces)
+
+        if uploadLocal, !listing.local.isEmpty {
+            let gallery = "People – \(playlistName)"
+            let room = max(0, maxCount - min(paths.count, maxCount))
+            let sample = Array(listing.local.shuffled().prefix(max(room, 5)))
+            await controller.uploadPhotos(urls: sample, gallery: gallery, deterministicNames: true)
+            if let uploaded = try? await controller.galleryImagePaths(gallery) { paths += uploaded }
+        }
+        paths = Array(Array(Set(paths)).shuffled().prefix(maxCount))
+        guard !paths.isEmpty else { message = "There was nothing to put in the playlist."; return }
+        let items = paths.map { BloominClient.PlaylistItem(path: $0, durationSeconds: seconds) }
+        guard await controller.savePlaylist(name: playlistName, items: items) else {
+            message = "The frame didn't accept the playlist: \(controller.statusText)"
+            return
+        }
+        if playNow { await controller.playPlaylist(playlistName) }
+        dismiss()
+    }
+}
+
+
+/// Groups that may be the same person: say yes (they merge) or no (they're never suggested again).
+struct SuggestionsView: View {
+    @ObservedObject var model: PeopleModel
+    let onBack: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button { onBack() } label: { Label("People", systemImage: "chevron.left") }
+                Text("Suggestions").font(.title3.bold())
+                Spacer()
+            }
+            .padding(.horizontal, 16).padding(.top, 12)
+            Text("These groups look alike. “Same Person” joins them; “Different People” stops them being suggested again.")
+                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16)
+            if model.suggestions.isEmpty {
+                Text("Nothing to suggest right now.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(40)
+            }
+            ScrollView {
+                VStack(spacing: 10) {
+                    ForEach(model.suggestions) { suggestion in
+                        HStack(spacing: 14) {
+                            personBlock(suggestion.a)
+                            Image(systemName: "questionmark").foregroundStyle(.secondary)
+                            personBlock(suggestion.b)
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 6) {
+                                Text(Self.strength(suggestion.similarity)).font(.caption).foregroundStyle(.secondary)
+                                HStack {
+                                    Button("Same Person") { model.accept(suggestion) }.buttonStyle(.borderedProminent)
+                                    Button("Different People") { model.keepApart(suggestion.a.id, suggestion.b.id) }
+                                }
+                                if let note = suggestion.suggestedName {
+                                    Text("Joins as “\(note.name)”").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.gray.opacity(0.08)))
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .onAppear { model.reload() }
+    }
+
+    private func personBlock(_ person: PersonSummary) -> some View {
+        VStack(spacing: 4) {
+            FaceCircle(model: model, faceID: person.coverFaceID, size: 72)
+            Text(person.name ?? "Unnamed").font(.caption.weight(.medium)).lineLimit(1)
+            Text("\(person.photoCount) photos").font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(width: 100)
+    }
+
+    static func strength(_ similarity: Float) -> String {
+        similarity >= 0.48 ? "Very alike" : (similarity >= 0.43 ? "Alike" : "Possibly")
+    }
 }

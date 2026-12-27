@@ -53,9 +53,33 @@ final class ScheduledContentManager: ObservableObject {
     func run(_ schedule: ScheduledContent) async {
         if schedule.sourceID == ScheduledContent.onThisDayPhotosSourceID {
             await sendOnThisDayPhoto()
+        } else if schedule.sourceID == ScheduledContent.favoritesSourceID {
+            await sendRandomFavourite()
+        } else if schedule.sourceID == ScheduledContent.personPhotoSourceID {
+            guard let person = schedule.personID else {
+                controller.statusText = "Scheduled photo of a person: choose who in Settings."
+                return
+            }
+            let shown = await PeopleModel.shared.showRandomPhoto(of: person, together: schedule.otherPersonID, controller: controller)
+            controller.logActivity("Scheduled photo of a person: \(shown ? "shown" : "none available")", success: shown)
         } else {
             await controller.fireScheduledContent(schedule)
         }
+    }
+
+    private func sendRandomFavourite() async {
+        let existing = settings.favoriteImagePaths.filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+        guard !existing.isEmpty else {
+            controller.statusText = settings.favoriteImagePaths.isEmpty ? "No favourites yet." : "None of your favourites could be found — is the drive they live on connected?"
+            controller.logActivity("Scheduled favourite: nothing to show", success: false)
+            return
+        }
+        guard let pick = RecentPicks.fresh(existing, needed: 1).randomElement() else { return }
+        RecentPicks.note([pick])
+        controller.prepareBrowsedImage(url: pick)
+        guard let candidate = controller.localFolderCandidates.first else { return }
+        await controller.confirmLocalFolderCandidate(candidate)
+        controller.cancelLocalFolderCandidate()
     }
 
     private func sendOnThisDayPhoto() async {

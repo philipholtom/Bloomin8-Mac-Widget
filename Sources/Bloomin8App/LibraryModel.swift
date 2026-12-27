@@ -28,13 +28,12 @@ enum LibrarySource: Hashable {
         case .museumCards: return "museumCards"
         case .favorites: return "favorites"
         case .applePhotos: return "applePhotos"
-        // People are found in the local folder, so they share its lock.
-        case .people: return "localFolder"
+        case .people: return "people"
         default: return nil
         }
     }
 
-    static let lockableSources: [LibrarySource] = [.localFolder, .browseFiles, .museumCards, .favorites, .applePhotos]
+    static let lockableSources: [LibrarySource] = [.localFolder, .browseFiles, .museumCards, .favorites, .people, .applePhotos]
 
     var title: String {
         switch self {

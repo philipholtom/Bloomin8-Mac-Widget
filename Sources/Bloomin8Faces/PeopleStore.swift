@@ -33,6 +33,8 @@ public struct PersonSummary: Identifiable, Equatable {
 public final class PeopleStore: @unchecked Sendable {
     private var db: OpaquePointer?
     private let lock = NSLock()
+    private var hiddenSources: Set<String> = []
+    private var hiddenPrefixes: [String] = []
 
     public static var defaultURL: URL {
         let directory: URL
@@ -64,6 +66,8 @@ public final class PeopleStore: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS rejected (
             face_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
             person_id INTEGER NOT NULL, PRIMARY KEY(face_id, person_id));
+        CREATE TABLE IF NOT EXISTS apart (
+            a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY(a, b));
         CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo_id);
         CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);
         PRAGMA foreign_keys = ON;
@@ -134,6 +138,34 @@ public final class PeopleStore: @unchecked Sendable {
         locked { (try? query("SELECT COUNT(*) FROM photos", []) { Int($0.int(0)) })?.first ?? 0 }
     }
 
+
+    // MARK: - Hidden (locked) photos
+
+    /// Photos that are behind a lock right now: every photo of a whole source (such as "local"),
+    /// and every photo under a folder path (such as one locked gallery's saved copies). They are
+    /// left out of everything People shows, picks or counts, until they're unlocked.
+    public func setHidden(sources: Set<String>, pathPrefixes: [String]) {
+        locked {
+            hiddenSources = sources
+            hiddenPrefixes = pathPrefixes
+        }
+    }
+
+    /// An `AND ...` for queries that name the photos table `p`; empty when nothing is locked.
+    /// Always called with the lock held.
+    var visibleClause: String {
+        func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "''") + "'" }
+        var parts: [String] = []
+        if !hiddenSources.isEmpty { parts.append("p.source IN (\(hiddenSources.sorted().map(quote).joined(separator: ",")))") }
+        for prefix in hiddenPrefixes { parts.append("substr(p.path,1,\(prefix.utf16.count))=\(quote(prefix))") }
+        return parts.isEmpty ? "" : " AND NOT (" + parts.joined(separator: " OR ") + ")"
+    }
+
+    /// Whether this photo is hidden right now.
+    public func isHidden(path: String, source: String) -> Bool {
+        locked { hiddenSources.contains(source) || hiddenPrefixes.contains { path.hasPrefix($0) } }
+    }
+
     // MARK: - Faces and people
 
     private static let faceColumns = """
@@ -152,23 +184,44 @@ public final class PeopleStore: @unchecked Sendable {
     /// Faces not yet in any person, best first.
     public func unassignedFaces() -> [StoredFace] {
         locked {
-            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id IS NULL AND f.ignored=0 ORDER BY f.score DESC", []) { face(from: $0) }) ?? []
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id IS NULL AND f.ignored=0\(visibleClause) ORDER BY f.score DESC", []) { face(from: $0) }) ?? []
         }
     }
 
     public func allAssignedFaces() -> [StoredFace] {
         locked {
-            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id IS NOT NULL", []) { face(from: $0) }) ?? []
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id IS NOT NULL\(visibleClause)", []) { face(from: $0) }) ?? []
         }
     }
 
     public func faces(ofPerson id: Int64) -> [StoredFace] {
         locked {
-            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id=? ORDER BY f.score DESC", [.int(id)]) { face(from: $0) }) ?? []
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id=?\(visibleClause) ORDER BY f.score DESC", [.int(id)]) { face(from: $0) }) ?? []
         }
     }
 
     /// Every face in one photo, left to right, including ignored ones.
+    /// The centre of the faces in a photo (ignored ones left out), as fractions of it.
+    public func faceCentre(inPhoto path: String) -> (x: Double, y: Double)? {
+        let boxes = faces(inPhoto: path).filter { !$0.ignored }.map(\.box)
+        guard !boxes.isEmpty else { return nil }
+        let minX = boxes.map { $0[0] }.min()!, maxX = boxes.map { $0[0] + $0[2] }.max()!
+        let minY = boxes.map { $0[1] }.min()!, maxY = boxes.map { $0[1] + $0[3] }.max()!
+        return ((minX + maxX) / 2, (minY + maxY) / 2)
+    }
+
+    /// Names of the named people in a photo, left to right, each once. Ignored faces are left out.
+    public func personNames(inPhoto path: String) -> [String] {
+        locked {
+            let rows = (try? query("""
+                SELECT pe.name FROM faces f JOIN photos p ON p.id=f.photo_id JOIN people pe ON pe.id=f.person_id
+                WHERE p.path=? AND f.ignored=0 AND pe.name IS NOT NULL AND pe.name<>'' ORDER BY f.x
+                """, [.text(path)]) { $0.text(0) }) ?? []
+            var seen = Set<String>()
+            return rows.filter { seen.insert($0).inserted }
+        }
+    }
+
     public func faces(inPhoto path: String) -> [StoredFace] {
         locked {
             (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE p.path=? ORDER BY f.x", [.text(path)]) { face(from: $0) }) ?? []
@@ -267,6 +320,7 @@ public final class PeopleStore: @unchecked Sendable {
             try exec("BEGIN")
             try run("UPDATE faces SET ignored=1, person_id=NULL WHERE person_id=?", [.int(id)])
             try run("DELETE FROM people WHERE id=?", [.int(id)])
+            try run("DELETE FROM apart WHERE a=? OR b=?", [.int(id), .int(id)])
             try exec("COMMIT")
         }
     }
@@ -282,7 +336,7 @@ public final class PeopleStore: @unchecked Sendable {
 
     public func ignoredFaces() -> [StoredFace] {
         locked {
-            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.ignored=1 ORDER BY f.score DESC", []) { face(from: $0) }) ?? []
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.ignored=1\(visibleClause) ORDER BY f.score DESC", []) { face(from: $0) }) ?? []
         }
     }
 
@@ -295,6 +349,7 @@ public final class PeopleStore: @unchecked Sendable {
         try locked {
             try run("UPDATE faces SET person_id=? WHERE person_id=?", [.int(into), .int(from)])
             try run("UPDATE OR IGNORE rejected SET person_id=? WHERE person_id=?", [.int(into), .int(from)])
+            try run("DELETE FROM apart WHERE a=? OR b=?", [.int(from), .int(from)])
             try run("DELETE FROM people WHERE id=?", [.int(from)])
         }
     }
@@ -304,11 +359,14 @@ public final class PeopleStore: @unchecked Sendable {
         locked {
             (try? query("""
                 SELECT pe.id, pe.name, COUNT(f.id), COUNT(DISTINCT f.photo_id),
-                       COALESCE((SELECT f3.id FROM faces f3 WHERE f3.id=pe.cover_face_id AND f3.person_id=pe.id),
-                                (SELECT f2.id FROM faces f2 WHERE f2.person_id=pe.id ORDER BY (f2.w*f2.h*f2.score) DESC LIMIT 1))
-                FROM people pe JOIN faces f ON f.person_id=pe.id
+                       COALESCE((SELECT f3.id FROM faces f3 JOIN photos p ON p.id=f3.photo_id
+                                 WHERE f3.id=pe.cover_face_id AND f3.person_id=pe.id\(visibleClause)),
+                                (SELECT f2.id FROM faces f2 JOIN photos p ON p.id=f2.photo_id
+                                 WHERE f2.person_id=pe.id\(visibleClause) ORDER BY (f2.w*f2.h*f2.score) DESC LIMIT 1))
+                FROM people pe JOIN faces f ON f.person_id=pe.id JOIN photos p ON p.id=f.photo_id
+                WHERE 1=1\(visibleClause)
                 GROUP BY pe.id
-                HAVING COUNT(f.id) >= ? OR pe.name IS NOT NULL
+                HAVING COUNT(f.id) >= ? OR (pe.name IS NOT NULL AND COUNT(f.id) >= 1)
                 ORDER BY (pe.name IS NULL), COUNT(DISTINCT f.photo_id) DESC
                 """, [.int(Int64(minFaces))]) { row in
                 PersonSummary(id: row.int(0), name: row.isNull(1) ? nil : row.text(1), faceCount: Int(row.int(2)),
@@ -319,14 +377,14 @@ public final class PeopleStore: @unchecked Sendable {
 
     public func face(id: Int64) -> StoredFace? {
         locked {
-            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.id=?", [.int(id)]) { face(from: $0) })?.first
+            (try? query("SELECT \(Self.faceColumns) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.id=?\(visibleClause)", [.int(id)]) { face(from: $0) })?.first
         }
     }
 
     /// Forgets everything: the photos, faces and names.
     public func deleteAll() throws {
         try locked {
-            try exec("DELETE FROM faces; DELETE FROM people; DELETE FROM photos;")
+            try exec("DELETE FROM faces; DELETE FROM people; DELETE FROM photos; DELETE FROM apart;")
             try exec("VACUUM")
         }
     }
@@ -347,7 +405,7 @@ public final class PeopleStore: @unchecked Sendable {
         }
     }
 
-    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+    func locked<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock(); defer { lock.unlock() }
         return try body()
     }
@@ -375,7 +433,7 @@ public final class PeopleStore: @unchecked Sendable {
         }
     }
 
-    private func run(_ sql: String, _ values: [Value]) throws {
+    func run(_ sql: String, _ values: [Value]) throws {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
             throw FaceError.failed(String(cString: sqlite3_errmsg(db)))
@@ -385,7 +443,7 @@ public final class PeopleStore: @unchecked Sendable {
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw FaceError.failed(String(cString: sqlite3_errmsg(db))) }
     }
 
-    private func query<T>(_ sql: String, _ values: [Value], _ map: (Row) -> T) throws -> [T] {
+    func query<T>(_ sql: String, _ values: [Value], _ map: (Row) -> T) throws -> [T] {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
             throw FaceError.failed(String(cString: sqlite3_errmsg(db)))

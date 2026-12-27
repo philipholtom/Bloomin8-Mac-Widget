@@ -67,6 +67,7 @@ struct RootView: View {
         .navigationTitle(activeSource.title)
         .task {
             PeopleModel.shared.installFrameHook(settings: settings)
+            PeopleModel.shared.trackLocks(settings: settings, controller: controller)
             guard !settings.deviceIP.isEmpty else {
                 showSettings = true
                 return

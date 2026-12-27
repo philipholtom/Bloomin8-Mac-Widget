@@ -36,10 +36,12 @@ public struct FrameStyle: Codable, Equatable {
     /// Write the photo's title and date in the deep bottom edge of a Gallery
     /// mat or Polaroid, when the photo has them.
     public var caption = true
+    /// Also write the names of the people in the photo (from People), under the title.
+    public var names = false
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case kind, widthPercent, colour, keyline, caption }
+    private enum CodingKeys: String, CodingKey { case kind, widthPercent, colour, keyline, caption, names }
 
     /// Missing keys fall back to their defaults, so a style saved by an older
     /// version (before captions existed) still loads instead of resetting.
@@ -50,17 +52,19 @@ public struct FrameStyle: Codable, Equatable {
         colour = try c.decodeIfPresent(Colour.self, forKey: .colour) ?? .white
         keyline = try c.decodeIfPresent(Bool.self, forKey: .keyline) ?? false
         caption = try c.decodeIfPresent(Bool.self, forKey: .caption) ?? true
+        names = try c.decodeIfPresent(Bool.self, forKey: .names) ?? false
     }
 
     /// Whether this style has a bottom edge deep enough for a caption.
     public var showsCaption: Bool { caption && (kind == .polaroid || kind == .gallery) }
+    public var showsNames: Bool { showsCaption && names }
 
     public var isNone: Bool { kind == .none }
 
     /// Empty when off, so photos sent without a mat keep exactly the
     /// fingerprint (and on-frame filename) they always had.
     public var fingerprint: String {
-        isNone ? "" : "|mat:\(kind.rawValue),\(widthPercent),\(colour.rawValue),\(keyline),\(showsCaption)"
+        isNone ? "" : "|mat:\(kind.rawValue),\(widthPercent),\(colour.rawValue),\(keyline),\(showsCaption)\(showsNames ? ",names" : "")"
     }
 
     private static let defaultsKey = "frameStyle"
@@ -97,19 +101,38 @@ public struct FrameStyle: Codable, Equatable {
 public struct FrameCaption: Equatable, Sendable {
     public var title: String
     public var date: String
+    /// The people in the photo, e.g. "Sam & Alex", when that option is on.
+    public var names: String
 
-    public init(title: String, date: String) {
+    public init(title: String, date: String, names: String = "") {
         self.title = title
         self.date = date
+        self.names = names
     }
 
-    public var isEmpty: Bool { title.isEmpty && date.isEmpty }
+    public var isEmpty: Bool { title.isEmpty && date.isEmpty && names.isEmpty }
+
+    /// Set by the windowed app (which owns the face catalog): the names of the people
+    /// in the photo at this path. Other products leave it unset, so they never add names.
+    public nonisolated(unsafe) static var namesProvider: (@Sendable (_ path: String) -> [String])?
+
+    /// "A", "A & B", "A, B & C".
+    static func joined(_ names: [String]) -> String {
+        switch names.count {
+        case 0: return ""
+        case 1: return names[0]
+        default: return names.dropLast().joined(separator: ", ") + " & " + names[names.count - 1]
+        }
+    }
 
     /// Nil straight away when the current style doesn't show captions, so
     /// photos aren't opened for metadata that wouldn't be used.
     public static func read(url: URL) -> FrameCaption? {
-        guard FrameStyle.stored().showsCaption else { return nil }
-        return PhotoMetadata.read(from: url).flatMap(from)
+        let style = FrameStyle.stored()
+        guard style.showsCaption else { return nil }
+        var caption = PhotoMetadata.read(from: url).flatMap(from) ?? FrameCaption(title: "", date: "")
+        if style.showsNames, let provider = namesProvider { caption.names = joined(provider(url.path)) }
+        return caption.isEmpty ? nil : caption
     }
 
     public static func read(data: Data) -> FrameCaption? {
@@ -135,7 +158,7 @@ public enum FrameStyler {
     /// photo is cropped to fill the space inside the mat (a landscape photo
     /// on a portrait frame, when that setting is on); otherwise the whole
     /// photo is shown, centred in that space.
-    public static func compose(_ photo: CGImage, style: FrameStyle, width: Int, height: Int, fill: Bool, caption: FrameCaption? = nil) -> NSImage? {
+    public static func compose(_ photo: CGImage, style: FrameStyle, width: Int, height: Int, fill: Bool, caption: FrameCaption? = nil, crop: CropRegion? = nil) -> NSImage? {
         let inset = style.insets(width: width, height: height)
         let inner = CGRect(x: inset.left, y: inset.top,
                            width: CGFloat(width) - inset.left - inset.right,
@@ -155,7 +178,11 @@ public enum FrameStyler {
         // The photo, scaled (and for "fill" cropped from the middle) to `target`.
         let photoImage: NSImage?
         if fill {
-            photoImage = renderFilled(cgImage: photo, width: Int(target.width), height: Int(target.height))
+            if let crop {
+                photoImage = renderCropped(cgImage: photo, crop: crop, width: Int(target.width), height: Int(target.height))
+            } else {
+                photoImage = renderFilled(cgImage: photo, width: Int(target.width), height: Int(target.height))
+            }
         } else {
             photoImage = NSImage(cgImage: photo, size: NSSize(width: photo.width, height: photo.height))
         }
@@ -197,14 +224,18 @@ public enum FrameStyler {
             }
         }
         let maxWidth = area.width * 0.94
-        let hasTitle = !caption.title.isEmpty, hasDate = !caption.date.isEmpty
-        let titleSize = min(area.height * (hasDate ? 0.30 : 0.36), 90)
+        let hasTitle = !caption.title.isEmpty, hasDate = !caption.date.isEmpty, hasNames = !caption.names.isEmpty
+        let lineCount = [hasTitle, hasDate, hasNames].filter { $0 }.count
+        let titleSize = min(area.height * (lineCount >= 3 ? 0.24 : (lineCount == 2 ? 0.30 : 0.36)), 90)
         let titleFont = fitted(["BradleyHandITCTT-Bold", "Noteworthy-Bold", "Helvetica-Bold"], size: titleSize, maxWidth: maxWidth, text: caption.title)
         let dateFont = fitted(["BradleyHandITCTT-Bold", "Noteworthy-Light", "Helvetica"], size: titleSize * 0.62, maxWidth: maxWidth, text: caption.date)
+        let namesFont = fitted(["BradleyHandITCTT-Bold", "Noteworthy-Bold", "Helvetica-Bold"], size: titleSize * (hasTitle ? 0.85 : 1), maxWidth: maxWidth, text: caption.names)
         let titleHeight = hasTitle ? titleFont.pointSize * 1.25 : 0
+        let namesHeight = hasNames ? namesFont.pointSize * 1.25 : 0
         let dateHeight = hasDate ? dateFont.pointSize * 1.25 : 0
-        var y = area.minY + max(0, (area.height - titleHeight - dateHeight) / 2)
+        var y = area.minY + max(0, (area.height - titleHeight - namesHeight - dateHeight) / 2)
         if hasTitle { drawLine(caption.title, font: titleFont, colour: colour, centerX: area.midX, top: y); y += titleHeight }
+        if hasNames { drawLine(caption.names, font: namesFont, colour: colour, centerX: area.midX, top: y); y += namesHeight }
         if hasDate { drawLine(caption.date, font: dateFont, colour: colour, centerX: area.midX, top: y) }
     }
 

@@ -503,7 +503,7 @@ public final class PhotoController: ObservableObject {
                 let rendered: [Data?] = await Task.detached(priority: .userInitiated) { [weak self] in
                     batchURLs.map { url in
                         guard let cgImage = loadUprightCGImage(at: url),
-                              let framed = self?.renderForFrame(cgImage: cgImage, width: renderWidth, height: renderHeight, cropLandscapePhotos: cropLandscapePhotos, caption: FrameCaption.read(url: url))
+                              let framed = self?.renderForFrame(cgImage: cgImage, width: renderWidth, height: renderHeight, cropLandscapePhotos: cropLandscapePhotos, caption: FrameCaption.read(url: url), crop: FaceFocus.region(forPath: url.path))
                         else { return nil }
                         return ImageCanvas.jpegData(framed)
                     }
@@ -1522,7 +1522,7 @@ public final class PhotoController: ObservableObject {
     /// inside `Task.detached` off the main actor, so this can't be
     /// `@MainActor`-isolated the way an ordinary instance method would be by
     /// default.
-    nonisolated func renderForFrame(cgImage: CGImage, width: Int, height: Int, cropLandscapePhotos: Bool, caption: FrameCaption? = nil) -> NSImage? {
+    nonisolated func renderForFrame(cgImage: CGImage, width: Int, height: Int, cropLandscapePhotos: Bool, caption: FrameCaption? = nil, crop: CropRegion? = nil) -> NSImage? {
         // Tuned before framing, so the black letterbox bars aren't pushed
         // around by the contrast/brightness adjustments. A no-op by default.
         let source = EInkTuner.apply(EInkTuning.stored(), to: cgImage)
@@ -1531,10 +1531,11 @@ public final class PhotoController: ObservableObject {
         // mat takes the place of the black bars.
         let style = FrameStyle.stored()
         if !style.isNone,
-           let matted = FrameStyler.compose(source, style: style, width: width, height: height, fill: cropLandscapePhotos && isLandscape, caption: caption) {
+           let matted = FrameStyler.compose(source, style: style, width: width, height: height, fill: cropLandscapePhotos && isLandscape, caption: caption, crop: crop) {
             return matted
         }
         if cropLandscapePhotos, isLandscape {
+            if let crop, let kept = renderCropped(cgImage: source, crop: crop, width: width, height: height) { return kept }
             return renderFilled(cgImage: source, width: width, height: height)
         }
         return renderLetterboxed(cgImage: source, width: width, height: height, background: .black)
@@ -1587,6 +1588,8 @@ public final class PhotoController: ObservableObject {
         // Appended only for an explicit crop, so photos sent without one keep
         // exactly the key (and so the on-frame filename) they always had.
         if let crop { text += "|crop:\(crop.keyDescription)" }
+        // Only when the crop follows faces: photos without known faces keep their old key.
+        else if cropLandscapePhotos, let faces = FaceFocus.region(forPath: url.path) { text += "|faces:\(faces.keyDescription)" }
         return shortHash(text)
     }
 
@@ -1666,11 +1669,12 @@ public final class PhotoController: ObservableObject {
 
         Task.detached(priority: .userInitiated) { [weak self] in
             var candidates: [LocalFolderCandidate] = []
-            let chosenURLs = urls.shuffled().prefix(min(3, urls.count))
+            let chosenURLs = RecentPicks.fresh(urls).shuffled().prefix(min(3, urls.count))
+            RecentPicks.note(Array(chosenURLs))
 
             for chosen in chosenURLs {
                 guard let cgImage = loadUprightCGImage(at: chosen),
-                      let framed = self?.renderForFrame(cgImage: cgImage, width: renderWidth, height: renderHeight, cropLandscapePhotos: cropLandscapePhotos, caption: FrameCaption.read(url: chosen)),
+                      let framed = self?.renderForFrame(cgImage: cgImage, width: renderWidth, height: renderHeight, cropLandscapePhotos: cropLandscapePhotos, caption: FrameCaption.read(url: chosen), crop: FaceFocus.region(forPath: chosen.path)),
                       let jpeg = ImageCanvas.jpegData(framed)
                 else {
                     continue
@@ -1866,7 +1870,7 @@ public final class PhotoController: ObservableObject {
     /// Loads and prepares a specific image from a file path for display/upload.
     public func prepareBrowsedImage(url: URL) {
         guard let cgImage = loadUprightCGImage(at: url),
-              let framed = renderForFrame(cgImage: cgImage, width: settings.renderWidth, height: settings.renderHeight, cropLandscapePhotos: settings.cropLandscapePhotos, caption: FrameCaption.read(url: url)),
+              let framed = renderForFrame(cgImage: cgImage, width: settings.renderWidth, height: settings.renderHeight, cropLandscapePhotos: settings.cropLandscapePhotos, caption: FrameCaption.read(url: url), crop: FaceFocus.region(forPath: url.path)),
               let jpeg = ImageCanvas.jpegData(framed)
         else {
             statusText = "Couldn't read '\(url.lastPathComponent)'."

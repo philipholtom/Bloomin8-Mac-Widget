@@ -116,6 +116,17 @@ struct SettingsSheet: View {
                         Toggle("Crop landscape photos to fill the frame", isOn: $settings.cropLandscapePhotos)
                         InfoButton("Off: a landscape photo shows in full, with black bars above and below. On: it's cropped and centered to fill the screen. Portrait photos aren't affected.")
                     }
+                    HStack {
+                        Toggle("Avoid photos shown recently when picking at random", isOn: Binding(get: { RecentPicks.isOn }, set: { RecentPicks.isOn = $0 }))
+                        InfoButton("Random picks from the Local Folder, Favourites and People skip the last ~300 photos shown, unless that would leave too few to choose from.")
+                        Spacer()
+                        Button("Forget Recent") { RecentPicks.clear() }
+                    }
+                    if settings.cropLandscapePhotos && PeopleModel.shared.isSupported {
+                        Toggle("Keep people's faces in view when cropping", isOn: Binding(get: { FaceFocus.isOn }, set: { FaceFocus.isOn = $0 }))
+                        Text("Uses the faces found on the People screen; photos without scanned faces are cropped from the middle.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
 
                     HStack {
                         Text("Thumbnail cache")
@@ -697,6 +708,14 @@ struct SettingsSheet: View {
                 }
                 Divider()
                 Text("Apple Photos — on this day").tag(ScheduledContent.onThisDayPhotosSourceID)
+                Text("A random Favourite").tag(ScheduledContent.favoritesSourceID)
+                if PeopleModel.shared.isSupported {
+                    Text("A photo of a person (People)").tag(ScheduledContent.personPhotoSourceID)
+                }
+            }
+
+            if schedule.sourceID == ScheduledContent.personPhotoSourceID {
+                SchedulePersonPicker(settings: settings)
             }
 
             if ContentSources.all.first(where: { $0.id == schedule.sourceID }) is TodayContentSource {
