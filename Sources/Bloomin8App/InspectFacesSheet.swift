@@ -220,6 +220,7 @@ struct InspectFacesSheet: View {
     /// Runs a change on the catalog, regroups what's now unplaced, and redraws.
     private func act(_ change: (PeopleStore) throws -> Void) {
         guard let store = model.openStore() else { return }
+        model.remember("Face Change")
         try? change(store)
         _ = try? FaceGrouper.group(store)
         model.reload()

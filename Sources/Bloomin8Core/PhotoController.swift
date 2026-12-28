@@ -360,6 +360,8 @@ public final class PhotoController: ObservableObject {
     /// which each run this, don't both change the photo.
     func autoRandomTick(now: Date = Date()) async {
         guard settings.autoRandomEnabled, !settings.deviceIP.isEmpty, !autoRandomRunning else { return }
+        // Quiet hours: wait. (Hourly picks resume as soon as they end; a daily one is skipped.)
+        if settings.autoRandomInterval == .hourly, QuietHours.isQuiet(at: now) { return }
         if settings.autoRandomInterval == .hourly {
             guard let next = nextAutoRandomFireDate, now >= next else { return }
         } else {
@@ -368,7 +370,8 @@ public final class PhotoController: ObservableObject {
             guard let due = timing.previous(atOrBefore: now),
                   due > autoRandomBaseline,
                   now.timeIntervalSince(due) <= 6 * 3600,
-                  ScheduleClaim.claim("auto-random-\(settings.activeFrameProfileID.uuidString)", occurrence: due)
+                  ScheduleClaim.claim("auto-random-\(settings.activeFrameProfileID.uuidString)", occurrence: due),
+                  !QuietHours.isQuiet(at: due)
             else {
                 if let next = nextAutoRandomFireDate, now >= next { nextAutoRandomFireDate = timing.next(after: now) }
                 return

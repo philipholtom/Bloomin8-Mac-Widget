@@ -9,6 +9,7 @@ import os
 enum LibrarySource: Hashable {
     case currentPhoto
     case recentlyShown
+    case status
     case localFolder
     case browseFiles
     case museumCards
@@ -39,6 +40,7 @@ enum LibrarySource: Hashable {
         switch self {
         case .currentPhoto: return "On the Frame"
         case .recentlyShown: return "Recently Shown"
+        case .status: return "Status"
         case .localFolder: return "Local Folder"
         case .browseFiles: return "Browse Files"
         case .museumCards: return "Museum Cards"
@@ -56,6 +58,7 @@ enum LibrarySource: Hashable {
         switch self {
         case .currentPhoto: return "photo.on.rectangle.angled"
         case .recentlyShown: return "clock.arrow.circlepath"
+        case .status: return "gauge.with.dots.needle.33percent"
         case .localFolder: return "folder"
         case .browseFiles: return "folder.fill"
         case .museumCards: return "text.below.photo"
@@ -228,7 +231,7 @@ final class LibraryModel: ObservableObject {
         isLoadingMore = false
 
         switch source {
-        case .currentPhoto, .recentlyShown, .generated, .browseFiles, .museumCards, .playlists, .messageCard, .people:
+        case .currentPhoto, .recentlyShown, .status, .generated, .browseFiles, .museumCards, .playlists, .messageCard, .people:
             // .browseFiles has its own view (FileBrowserView) with its own
             // folder-navigation state — it never routes through this grid.
             items = []

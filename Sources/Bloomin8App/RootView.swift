@@ -172,6 +172,9 @@ struct RootView: View {
             PeopleView(settings: settings, controller: controller)
         case .recentlyShown:
             RecentlyShownView(settings: settings, controller: controller)
+        case .status:
+            StatusView(settings: settings, controller: controller,
+                       scheduledContentManager: scheduledContentManager, scheduledSendManager: scheduledSendManager)
         default:
             HSplitView {
                 LibraryGrid(
@@ -366,7 +369,7 @@ struct RootView: View {
 
     private var isGridSource: Bool {
         switch activeSource {
-        case .currentPhoto, .recentlyShown, .generated, .museumCards, .playlists, .messageCard, .people: return false
+        case .currentPhoto, .recentlyShown, .status, .generated, .museumCards, .playlists, .messageCard, .people: return false
         default: return true
         }
     }

@@ -165,6 +165,8 @@ public final class ScheduleWatcher: ObservableObject {
               due > baseline,
               now.timeIntervalSince(due) <= maxLateness,
               ScheduleClaim.claim(name, occurrence: due) else { return }
+        // Due during quiet hours: that occurrence is skipped, not saved for later.
+        if QuietHours.isQuiet(at: due) { return }
         running = true
         await run()
         running = false

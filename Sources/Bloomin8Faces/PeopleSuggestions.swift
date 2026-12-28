@@ -88,3 +88,24 @@ extension PeopleStore {
         }
     }
 }
+
+extension PeopleStore {
+    /// Marks a person private: their name never goes in a caption, and photos they're in
+    /// are left out of random picks.
+    public func setPrivate(person id: Int64, _ on: Bool) throws {
+        try locked { try run("UPDATE people SET private=? WHERE id=?", [.int(on ? 1 : 0), .int(id)]) }
+    }
+
+    /// Every photo that has a private person in it, except people in `allowing` (the ones
+    /// someone asked for by name). Not affected by locks: a private photo stays private.
+    public func privatePhotoPaths(allowing: [Int64] = []) -> Set<String> {
+        locked {
+            let skip = allowing.isEmpty ? "" : " AND pe.id NOT IN (\(allowing.map(String.init).joined(separator: ",")))"
+            let rows = (try? query("""
+                SELECT DISTINCT p.path FROM photos p JOIN faces f ON f.photo_id=p.id JOIN people pe ON pe.id=f.person_id
+                WHERE pe.private=1 AND f.ignored=0\(skip)
+                """, []) { $0.text(0) }) ?? []
+            return Set(rows)
+        }
+    }
+}

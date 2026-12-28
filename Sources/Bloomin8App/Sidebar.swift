@@ -36,6 +36,7 @@ struct Sidebar: View {
                     sectionHeader("Frame")
                     row(.currentPhoto)
                     row(.recentlyShown)
+                    row(.status)
 
                     sectionHeader("Library")
                     if showsLockable(.localFolder) { row(.localFolder, isLocked: isLockedNow(.localFolder)) }

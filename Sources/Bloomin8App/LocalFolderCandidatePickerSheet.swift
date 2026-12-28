@@ -33,7 +33,7 @@ struct LocalFolderCandidatePickerSheet: View {
             case .folder(let url): return "Random from '\(url.lastPathComponent)'"
             case .photosAlbum(_, let title): return "Random from \(title)"
             case .photosOnThisDay: return "On this day"
-            case .people(_, let name): return "Random photo of \(name)"
+            case .people(let urls, let name): return urls.count == 1 ? "Preview of this photo of \(name)" : "Random photo of \(name)"
             }
         }
     }

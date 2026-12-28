@@ -1,5 +1,10 @@
 import Foundation
 
+/// Photos with a private person in them, supplied by the app (the people catalog lives outside this module).
+public enum PrivatePeople {
+    nonisolated(unsafe) public static var paths: (() -> Set<String>)?
+}
+
 /// Remembers which photos random picks showed lately, so the next pick prefers ones that
 /// haven't come up. Shared by both products; off in Settings if you'd rather it be pure chance.
 public enum RecentPicks {
@@ -17,7 +22,12 @@ public enum RecentPicks {
 
     /// `urls` without the recently shown ones — unless that would leave fewer than
     /// `needed` (a small pool), in which case everything stays in play.
-    public static func fresh(_ urls: [URL], needed: Int = 3) -> [URL] {
+    public static func fresh(_ urls: [URL], needed: Int = 3, includePrivate: Bool = false) -> [URL] {
+        var urls = urls
+        if !includePrivate, let hidden = PrivatePeople.paths?(), !hidden.isEmpty {
+            let kept = urls.filter { !hidden.contains($0.path) }
+            if !kept.isEmpty { urls = kept }
+        }
         guard isOn else { return urls }
         let recent = Set(defaults.stringArray(forKey: listKey) ?? [])
         let unseen = urls.filter { !recent.contains($0.path) }

@@ -29,3 +29,19 @@ extension PeopleStore {
         return result
     }
 }
+
+extension PeopleStore {
+    /// The photos that have all of these people in them, split by where they live.
+    public func photos(ofAll people: [Int64]) -> PersonPhotos {
+        if people.count == 1 { return photos(ofPerson: people[0]) }
+        var result = PersonPhotos()
+        for path in photoPaths(withAll: people) where FileManager.default.fileExists(atPath: path) {
+            if let location = FramePhotoCache.frameLocation(ofCachePath: path) {
+                result.frame.append((location.profile, location.devicePath, URL(fileURLWithPath: path)))
+            } else {
+                result.local.append(URL(fileURLWithPath: path))
+            }
+        }
+        return result
+    }
+}

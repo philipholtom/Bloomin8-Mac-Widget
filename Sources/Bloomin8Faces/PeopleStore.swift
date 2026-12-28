@@ -27,12 +27,16 @@ public struct PersonSummary: Identifiable, Equatable {
     public var photoCount: Int
     /// The clearest face, for the picture shown for this person.
     public var coverFaceID: Int64?
+    /// Kept out of captions and random picks.
+    public var isPrivate: Bool = false
 }
 
 /// The catalog of scanned photos, faces and people, in a SQLite file on this Mac.
 public final class PeopleStore: @unchecked Sendable {
     private var db: OpaquePointer?
     private let lock = NSLock()
+    var undoStack: [PeopleSnapshot] = []
+    let undoLock = NSLock()
     private var hiddenSources: Set<String> = []
     private var hiddenPrefixes: [String] = []
 
@@ -75,6 +79,7 @@ public final class PeopleStore: @unchecked Sendable {
         // Added after the first version: keep existing catalogs, add the columns.
         try addColumnIfMissing(table: "faces", column: "ignored", definition: "INTEGER NOT NULL DEFAULT 0")
         try addColumnIfMissing(table: "people", column: "cover_face_id", definition: "INTEGER")
+        try addColumnIfMissing(table: "people", column: "private", definition: "INTEGER NOT NULL DEFAULT 0")
     }
 
     private func addColumnIfMissing(table: String, column: String, definition: String) throws {
@@ -161,6 +166,11 @@ public final class PeopleStore: @unchecked Sendable {
         return parts.isEmpty ? "" : " AND NOT (" + parts.joined(separator: " OR ") + ")"
     }
 
+    /// How many scanned photos aren't hidden by a lock right now.
+    public func visiblePhotoCount() -> Int {
+        locked { (try? query("SELECT COUNT(*) FROM photos p WHERE 1=1\(visibleClause)", []) { Int($0.int(0)) })?.first ?? 0 }
+    }
+
     /// Whether this photo is hidden right now.
     public func isHidden(path: String, source: String) -> Bool {
         locked { hiddenSources.contains(source) || hiddenPrefixes.contains { path.hasPrefix($0) } }
@@ -215,7 +225,7 @@ public final class PeopleStore: @unchecked Sendable {
         locked {
             let rows = (try? query("""
                 SELECT pe.name FROM faces f JOIN photos p ON p.id=f.photo_id JOIN people pe ON pe.id=f.person_id
-                WHERE p.path=? AND f.ignored=0 AND pe.name IS NOT NULL AND pe.name<>'' ORDER BY f.x
+                WHERE p.path=? AND f.ignored=0 AND pe.private=0 AND pe.name IS NOT NULL AND pe.name<>'' ORDER BY f.x
                 """, [.text(path)]) { $0.text(0) }) ?? []
             var seen = Set<String>()
             return rows.filter { seen.insert($0).inserted }
@@ -358,7 +368,7 @@ public final class PeopleStore: @unchecked Sendable {
     public func people(minFaces: Int = 2) -> [PersonSummary] {
         locked {
             (try? query("""
-                SELECT pe.id, pe.name, COUNT(f.id), COUNT(DISTINCT f.photo_id),
+                SELECT pe.id, pe.name, COUNT(f.id), COUNT(DISTINCT f.photo_id), pe.private,
                        COALESCE((SELECT f3.id FROM faces f3 JOIN photos p ON p.id=f3.photo_id
                                  WHERE f3.id=pe.cover_face_id AND f3.person_id=pe.id\(visibleClause)),
                                 (SELECT f2.id FROM faces f2 JOIN photos p ON p.id=f2.photo_id
@@ -370,7 +380,8 @@ public final class PeopleStore: @unchecked Sendable {
                 ORDER BY (pe.name IS NULL), COUNT(DISTINCT f.photo_id) DESC
                 """, [.int(Int64(minFaces))]) { row in
                 PersonSummary(id: row.int(0), name: row.isNull(1) ? nil : row.text(1), faceCount: Int(row.int(2)),
-                              photoCount: Int(row.int(3)), coverFaceID: row.isNull(4) ? nil : row.int(4))
+                              photoCount: Int(row.int(3)), coverFaceID: row.isNull(5) ? nil : row.int(5),
+                              isPrivate: row.int(4) != 0)
             }) ?? []
         }
     }
@@ -385,6 +396,7 @@ public final class PeopleStore: @unchecked Sendable {
     public func deleteAll() throws {
         try locked {
             try exec("DELETE FROM faces; DELETE FROM people; DELETE FROM photos; DELETE FROM apart;")
+            forgetUndo()
             try exec("VACUUM")
         }
     }

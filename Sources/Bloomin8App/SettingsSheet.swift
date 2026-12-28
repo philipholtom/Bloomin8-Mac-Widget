@@ -180,6 +180,9 @@ struct SettingsSheet: View {
                     }
                 }
                     case .automation:
+                Section("Quiet Hours") {
+                    QuietHoursSection()
+                }
                 Section("Automatic Random Photo · \(activeProfileName)") {
                     autoRandomSection
                 }
@@ -715,7 +718,7 @@ struct SettingsSheet: View {
             }
 
             if schedule.sourceID == ScheduledContent.personPhotoSourceID {
-                SchedulePersonPicker(settings: settings)
+                SchedulePersonPicker(settings: settings, controller: controller)
             }
 
             if ContentSources.all.first(where: { $0.id == schedule.sourceID }) is TodayContentSource {
@@ -1338,6 +1341,36 @@ struct InfoButton: View {
                 .font(.callout)
                 .frame(width: 260, alignment: .leading)
                 .padding(12)
+        }
+    }
+}
+
+
+/// When nothing runs by itself. Applies to every frame and to the menu-bar widget too.
+struct QuietHoursSection: View {
+    @State private var isOn = QuietHours.isOn
+    @State private var start = QuietHoursSection.date(QuietHours.startMinute)
+    @State private var end = QuietHoursSection.date(QuietHours.endMinute)
+
+    static func date(_ minutes: Int) -> Date {
+        Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date()
+    }
+    private func minutes(_ date: Date) -> Int {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+    }
+
+    var body: some View {
+        HStack {
+            Toggle("Don't send anything by itself during quiet hours", isOn: $isOn)
+                .onChange(of: isOn) { value in QuietHours.isOn = value }
+            InfoButton("Scheduled sends, scheduled content and the automatic random photo skip anything due in this window, so the frame doesn't wake at night. A schedule due during quiet hours is skipped, not saved for later; the hourly random photo simply carries on when they end. Buttons you press yourself always work.")
+        }
+        if isOn {
+            DatePicker("From", selection: $start, displayedComponents: .hourAndMinute)
+                .onChange(of: start) { value in QuietHours.startMinute = minutes(value) }
+            DatePicker("Until", selection: $end, displayedComponents: .hourAndMinute)
+                .onChange(of: end) { value in QuietHours.endMinute = minutes(value) }
         }
     }
 }

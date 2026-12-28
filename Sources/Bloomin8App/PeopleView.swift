@@ -268,6 +268,46 @@ final class PeopleModel: ObservableObject {
         enqueue(urls.map { ($0, FaceScanner.droppedSource) })
     }
 
+    /// Photos dragged onto a person: each is scanned (unless it already was), and its biggest
+    /// face is put with that person, even if it was in another group or on its own.
+    func addPhotos(_ urls: [URL], to personID: Int64) {
+        guard isSupported, let store = openStore(), let resources = FaceEngine.resourcesURL() else {
+            message = "People isn't available."
+            return
+        }
+        guard !isScanning else { message = "A scan is running — try again when it's done."; return }
+        let images = urls.filter { ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp"].contains($0.pathExtension.lowercased()) }
+        guard !images.isEmpty else { message = "Drop photo files onto a person."; return }
+        let name = displayName(of: personID) ?? "this person"
+        message = "Adding \(images.count) photo\(images.count == 1 ? "" : "s") to \(name)…"
+        Task { [weak self] in
+            var added = 0, noFace = 0
+            do {
+                let fresh = images.filter { !store.hasPath($0.path) }
+                if !fresh.isEmpty {
+                    try await FaceScanner(store: store, resources: resources, workers: 1).scan(files: fresh, source: FaceScanner.droppedSource) { _ in }
+                }
+                self?.remember("Add Photo")
+                for url in images {
+                    let faces = store.faces(inPhoto: url.path).filter { !$0.ignored }
+                    guard let biggest = faces.max(by: { $0.box[2] * $0.box[3] < $1.box[2] * $1.box[3] }) else { noFace += 1; continue }
+                    try store.assign(faceIDs: [biggest.id], to: personID)
+                    added += 1
+                }
+                _ = try? FaceGrouper.group(store)
+            } catch {
+                await MainActor.run { self?.message = error.localizedDescription }
+                return
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.reload()
+                self.message = added == 0 ? "No face found in the dropped photo\(images.count == 1 ? "" : "s")."
+                    : "Added \(added) photo\(added == 1 ? "" : "s") to \(name)." + (noFace > 0 ? " \(noFace) had no face." : "")
+            }
+        }
+    }
+
     private var lockWatchers: [AnyCancellable] = []
 
     /// Hides photos that are behind a lock (the Local Folder, a locked gallery, or everything
@@ -324,6 +364,7 @@ final class PeopleModel: ObservableObject {
     /// open a gallery), and scans it later. The frame is never asked for anything extra.
     func installFrameHook(settings: AppSettings) {
         // Names under Polaroid / Gallery captions come from the catalog, only in this app.
+        PrivatePeople.paths = { Self.captionStore?.privatePhotoPaths() ?? [] }
         FaceFocus.provider = { path in Self.captionStore?.faceCentre(inPhoto: path) }
         FrameCaption.namesProvider = { path in
             guard let store = Self.captionStore else { return [] }
@@ -392,31 +433,41 @@ final class PeopleModel: ObservableObject {
     func showRandomPhoto(of personID: Int64, together otherID: Int64? = nil, controller: PhotoController) async -> Bool {
         guard let store = openStore() else { return false }
         let active = controller.settings.activeFrameProfileID
-        enum Pick { case frame(String), local(URL) }
+        enum Pick { case frame(String, copy: String), local(URL) }
         var pool: [Pick] = []
         if let otherID {
             for path in store.photoPaths(withAll: [personID, otherID]) where FileManager.default.fileExists(atPath: path) {
                 if let location = FramePhotoCache.frameLocation(ofCachePath: path) {
-                    if location.profile == active { pool.append(.frame(location.devicePath)) }
+                    if location.profile == active { pool.append(.frame(location.devicePath, copy: path)) }
                 } else {
                     pool.append(.local(URL(fileURLWithPath: path)))
                 }
             }
         } else {
             let photos = store.photos(ofPerson: personID)
-            pool = photos.frame.filter { $0.profile == active }.map { .frame($0.devicePath) }
+            pool = photos.frame.filter { $0.profile == active }.map { .frame($0.devicePath, copy: $0.copy.path) }
             pool += photos.local.map { .local($0) }
+        }
+        // Photos that also have a private person in them are left out, unless that person was asked for.
+        let hidden = store.privatePhotoPaths(allowing: [personID] + (otherID.map { [$0] } ?? []))
+        if !hidden.isEmpty {
+            pool = pool.filter {
+                switch $0 {
+                case .frame(_, let copy): return !hidden.contains(copy)
+                case .local(let url): return !hidden.contains(url.path)
+                }
+            }
         }
         guard !pool.isEmpty else {
             controller.statusText = otherID == nil ? "No photos of that person are available." : "No photos with both of them are available."
             return false
         }
         // Prefer photos not shown lately.
-        let freshLocal = Set(RecentPicks.fresh(pool.compactMap { if case .local(let u) = $0 { return u } else { return nil } }, needed: 1).map(\.path))
+        let freshLocal = Set(RecentPicks.fresh(pool.compactMap { if case .local(let u) = $0 { return u } else { return nil } }, needed: 1, includePrivate: true).map(\.path))
         let ordered = pool.filter { if case .local(let u) = $0 { return freshLocal.contains(u.path) } else { return true } }
         for pick in (ordered.isEmpty ? pool : ordered).shuffled().prefix(5) {
             switch pick {
-            case .frame(let devicePath):
+            case .frame(let devicePath, _):
                 await controller.showImageAtPath(devicePath)
                 return true
             case .local(let url):
@@ -444,7 +495,25 @@ final class PeopleModel: ObservableObject {
 
     func cancel() { task?.cancel() }
 
+    /// What Undo would take back, shown on the button.
+    @Published var undoLabel: String?
+
+    /// Call just before an edit to the groups, so Undo can take it back.
+    func remember(_ label: String) {
+        guard let store = openStore() else { return }
+        store.rememberForUndo(label)
+        undoLabel = store.undoLabel
+    }
+
+    func undo() {
+        guard let store = openStore() else { return }
+        store.undo()
+        undoLabel = store.undoLabel
+        reload()
+    }
+
     func rename(_ id: Int64, to name: String) {
+        remember("Rename")
         try? openStore()?.rename(person: id, to: name)
         reload()
     }
@@ -455,32 +524,44 @@ final class PeopleModel: ObservableObject {
     }
 
     func keepApart(_ a: Int64, _ b: Int64) {
+        remember("Keep Apart")
         try? openStore()?.keepApart(a, b)
         reload()
     }
 
     /// Accepts a suggestion: the unnamed group (or the smaller) joins the one to keep.
     func accept(_ suggestion: MergeSuggestion) {
+        remember("Merge")
         try? openStore()?.merge(suggestion.other.id, into: suggestion.keep.id)
         reload()
     }
 
     func merge(_ from: Int64, into: Int64) {
+        remember("Merge")
         try? openStore()?.merge(from, into: into)
         reload()
     }
 
+    func setPrivate(_ id: Int64, _ on: Bool) {
+        remember("Private")
+        try? openStore()?.setPrivate(person: id, on)
+        reload()
+    }
+
     func ignorePerson(_ id: Int64) {
+        remember("Ignore Group")
         try? openStore()?.ignorePerson(id)
         reload()
     }
 
     func ignore(faces: [Int64]) {
+        remember("Ignore Face")
         try? openStore()?.ignore(faceIDs: faces)
         reload()
     }
 
     func restore(faces: [Int64]) {
+        remember("Restore Face")
         guard let store = openStore() else { return }
         try? store.restore(faceIDs: faces)
         _ = try? FaceGrouper.group(store)
@@ -488,12 +569,14 @@ final class PeopleModel: ObservableObject {
     }
 
     func setCover(person: Int64, face: Int64) {
+        remember("Cover Photo")
         try? openStore()?.setCover(person: person, faceID: face)
         reload()
     }
 
     func deleteAll() {
         try? openStore()?.deleteAll()
+        undoLabel = nil
         FramePhotoCache.removeAll()
         reload()
     }
@@ -549,6 +632,10 @@ struct PeopleView: View {
                     }
                     .menuStyle(.borderedButton).fixedSize()
                     .disabled(!model.isSupported)
+                    if let label = model.undoLabel {
+                        Button { selected = nil; model.undo() } label: { Label("Undo \(label)", systemImage: "arrow.uturn.backward") }
+                            .help("Takes back your latest change to the groups: merging, naming, ignoring and so on.")
+                    }
                     if !model.suggestions.isEmpty {
                         Button("Suggestions (\(model.suggestions.count))") { selected = nil; showSuggestions = true }
                     }
@@ -612,7 +699,11 @@ struct PeopleView: View {
                             FaceCircle(model: model, faceID: person.coverFaceID, size: 110)
                             Text(person.name ?? "Unnamed").font(.callout.weight(.medium))
                                 .foregroundStyle(person.name == nil ? .secondary : .primary).lineLimit(1)
-                            Text("\(person.photoCount) photos").font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                if person.isPrivate { Image(systemName: "eye.slash").font(.caption2) }
+                                Text("\(person.photoCount) photos").font(.caption)
+                            }
+                            .foregroundStyle(.secondary)
                             if person.name == nil, let guess = model.nameGuess(for: person.id) {
                                 Text("Maybe \(guess)?").font(.caption2).foregroundStyle(.tint)
                             }
@@ -620,9 +711,23 @@ struct PeopleView: View {
                         .contentShape(Rectangle())
                         // A plain tap gesture, not a Button: Buttons in a lazy grid drop clicks on this SDK.
                         .onTapGesture { selected = person.id }
+                        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                            var urls: [URL] = []
+                            let group = DispatchGroup()
+                            for provider in providers {
+                                group.enter()
+                                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                                    if let url { urls.append(url) }
+                                    group.leave()
+                                }
+                            }
+                            group.notify(queue: .main) { model.addPhotos(urls, to: person.id) }
+                            return true
+                        }
                         .contextMenu {
                             Button("Open") { selected = person.id }
                             Divider()
+                            Button(person.isPrivate ? "Make Not Private" : "Make Private") { model.setPrivate(person.id, !person.isPrivate) }
                             Button("Ignore This Group…", role: .destructive) { groupToIgnore = person }
                         }
                     }
@@ -677,6 +782,7 @@ struct PersonDetailView: View {
     @State private var selectedPath: String?
     @State private var showRandomPicker = false
     @State private var isSending = false
+    @State private var previewURL: URL?
     @State private var confirmIgnore = false
     @State private var showPlaylist = false
 
@@ -711,6 +817,10 @@ struct PersonDetailView: View {
                     }
                 }
                 .menuStyle(.borderlessButton).fixedSize().disabled(others.isEmpty)
+                Button { model.setPrivate(person.id, !person.isPrivate) } label: {
+                    Label(person.isPrivate ? "Private" : "Make Private", systemImage: person.isPrivate ? "eye.slash.fill" : "eye.slash")
+                }
+                .help("A private person's name is never shown on the frame, and photos they're in are never picked at random.")
                 Button("Ignore Group…", role: .destructive) { confirmIgnore = true }
             }
             .padding(.horizontal, 16).padding(.top, 12)
@@ -721,6 +831,9 @@ struct PersonDetailView: View {
                     .disabled(controller.isBusy || photos.isEmpty)
                 Button { sendSelected() } label: { Label("Show Selected on Frame", systemImage: "rectangle.on.rectangle") }
                     .disabled(selectedPath == nil || controller.isBusy || isSending)
+                Button { previewSelected() } label: { Label("Preview…", systemImage: "eye") }
+                    .help("See exactly how the picture will look on the frame — with your frame style and names — and move the crop before sending. For photos on this Mac.")
+                    .disabled(selectedPath == nil || controller.isBusy || isSending || (selectedPath.map { FramePhotoCache.frameLocation(ofCachePath: $0) != nil } ?? true))
                 Menu {
                     ForEach(others.filter { $0.name != nil }.prefix(40)) { other in
                         Button(other.name ?? "") {
@@ -766,6 +879,11 @@ struct PersonDetailView: View {
                 .padding(16)
             }
         }
+        .sheet(isPresented: Binding(get: { previewURL != nil }, set: { if !$0 { previewURL = nil } })) {
+            if let url = previewURL {
+                LocalFolderCandidatePickerSheet(controller: controller, source: .people([url], name: person.name ?? "this person"))
+            }
+        }
         .confirmationDialog("Ignore this group?", isPresented: $confirmIgnore) {
             Button("Ignore Group", role: .destructive) { model.ignorePerson(person.id); onBack() }
         } message: {
@@ -801,6 +919,7 @@ struct PersonDetailView: View {
     /// Takes the photo's faces out of this person, and puts them with whoever they do match.
     private func reject(_ photo: PersonPhoto) {
         guard let store = model.openStore() else { return }
+        model.remember("Not This Person")
         try? store.reject(faceIDs: photo.faceIDs, from: person.id)
         _ = try? FaceGrouper.group(store)
         model.reload()
@@ -813,6 +932,11 @@ struct PersonDetailView: View {
     }
 
     private func sendSelected() { if let selectedPath { send(selectedPath) } }
+
+    private func previewSelected() {
+        guard let selectedPath, FramePhotoCache.frameLocation(ofCachePath: selectedPath) == nil else { return }
+        previewURL = URL(fileURLWithPath: selectedPath)
+    }
 
     /// The same preview-render-and-send the Browse Files screen uses.
     private func send(_ path: String) {
@@ -909,7 +1033,9 @@ struct IgnoredFacesView: View {
 /// Chooses who the scheduled "photo of a person" shows.
 struct SchedulePersonPicker: View {
     @ObservedObject var settings: AppSettings
+    @ObservedObject var controller: PhotoController
     @ObservedObject private var model = PeopleModel.shared
+    @State private var playlistFor: (PersonSummary, PersonSummary?)?
 
     private var named: [PersonSummary] { model.people.filter { $0.name != nil } }
 
@@ -933,6 +1059,17 @@ struct SchedulePersonPicker: View {
                     Text("Nobody in particular").tag(Int64(-1))
                     ForEach(named.filter { $0.id != settings.scheduledContent?.personID }) { person in Text(person.name ?? "").tag(person.id) }
                 }
+                if let who = named.first(where: { $0.id == settings.scheduledContent?.personID }) {
+                    let other = named.first { $0.id == settings.scheduledContent?.otherPersonID }
+                    Button("Make a Frame Playlist from This…") { playlistFor = (who, other) }
+                    Text("A playlist runs on the frame itself, so it keeps going even when this Mac is off.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(get: { playlistFor != nil }, set: { if !$0 { playlistFor = nil } })) {
+            if let pair = playlistFor {
+                PersonPlaylistSheet(person: pair.0, together: pair.1, controller: controller, model: model)
             }
         }
         .onAppear { model.reload() }
@@ -942,6 +1079,8 @@ struct SchedulePersonPicker: View {
 /// Makes a playlist on the frame from someone's photos.
 struct PersonPlaylistSheet: View {
     let person: PersonSummary
+    /// When set, only pictures with both people in them.
+    var together: PersonSummary? = nil
     @ObservedObject var controller: PhotoController
     @ObservedObject var model: PeopleModel
     @Environment(\.dismiss) private var dismiss
@@ -954,13 +1093,14 @@ struct PersonPlaylistSheet: View {
     @State private var working = false
     @State private var message: String?
 
-    private var photos: PersonPhotos { model.openStore()?.photos(ofPerson: person.id) ?? PersonPhotos() }
+    private var peopleIDs: [Int64] { [person.id] + (together.map { [$0.id] } ?? []) }
+    private var photos: PersonPhotos { model.openStore()?.photos(ofAll: peopleIDs) ?? PersonPhotos() }
     private var onFrame: Int { photos.frame.filter { $0.profile == controller.settings.activeFrameProfileID }.count }
 
     var body: some View {
         let counts = photos
         VStack(alignment: .leading, spacing: 14) {
-            Text("Frame playlist of \(person.name ?? "this person")").font(.headline)
+            Text("Frame playlist of \(person.name ?? "this person")\(together.flatMap(\.name).map { " and \($0)" } ?? "")").font(.headline)
             Text("A playlist runs on the frame by itself, one picture after another.")
                 .font(.caption).foregroundStyle(.secondary)
             TextField("Playlist name", text: $name).textFieldStyle(.roundedBorder)
@@ -989,14 +1129,14 @@ struct PersonPlaylistSheet: View {
         }
         .padding(20)
         .frame(width: 440)
-        .onAppear { if name.isEmpty { name = person.name ?? "" } }
+        .onAppear { if name.isEmpty { name = [person.name, together?.name].compactMap { $0 }.joined(separator: " & ") } }
     }
 
     private func create() async {
         guard let store = model.openStore() else { return }
         working = true
         defer { working = false }
-        let listing = store.photos(ofPerson: person.id)
+        let listing = store.photos(ofAll: peopleIDs)
         let active = controller.settings.activeFrameProfileID
         var paths = listing.frame.filter { $0.profile == active }.map(\.devicePath).shuffled()
         let playlistName = name.trimmingCharacters(in: .whitespaces)
