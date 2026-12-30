@@ -62,6 +62,13 @@ final class ScheduledContentManager: ObservableObject {
             }
             let shown = await PeopleModel.shared.showRandomPhoto(of: person, together: schedule.otherPersonID, controller: controller)
             controller.logActivity("Scheduled photo of a person: \(shown ? "shown" : "none available")", success: shown)
+        } else if schedule.sourceID == ScheduledContent.personOfTheDaySourceID {
+            guard let person = PeopleModel.shared.personOfTheDay() else {
+                controller.statusText = "Person of the day: name someone on the People screen first."
+                return
+            }
+            let shown = await PeopleModel.shared.showRandomPhoto(of: person.id, controller: controller)
+            controller.logActivity("Person of the day (\(person.name ?? "")): \(shown ? "shown" : "none available")", success: shown)
         } else {
             await controller.fireScheduledContent(schedule)
         }

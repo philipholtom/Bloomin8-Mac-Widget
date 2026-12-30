@@ -714,11 +714,17 @@ struct SettingsSheet: View {
                 Text("A random Favourite").tag(ScheduledContent.favoritesSourceID)
                 if PeopleModel.shared.isSupported {
                     Text("A photo of a person (People)").tag(ScheduledContent.personPhotoSourceID)
+                    Text("Person of the day (People)").tag(ScheduledContent.personOfTheDaySourceID)
                 }
             }
 
             if schedule.sourceID == ScheduledContent.personPhotoSourceID {
                 SchedulePersonPicker(settings: settings, controller: controller)
+            }
+
+            if schedule.sourceID == ScheduledContent.personOfTheDaySourceID {
+                Text("Each day features a different person, taking turns through everyone you've named. People marked Private are skipped.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             if ContentSources.all.first(where: { $0.id == schedule.sourceID }) is TodayContentSource {

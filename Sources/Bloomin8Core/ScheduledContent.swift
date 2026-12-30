@@ -14,6 +14,8 @@ public struct ScheduledContent: Codable, Equatable {
     /// A random photo from this frame's Favourites (handled by the windowed app).
     public static let favoritesSourceID = "favorites.random"
     public static let personPhotoSourceID = "people.person"
+    /// A random photo of today's person: rotates daily through the named, non-private people.
+    public static let personOfTheDaySourceID = "people.ofTheDay"
 
     public var isEnabled: Bool
     /// `ContentSource.id` — see `ContentSources.all`.

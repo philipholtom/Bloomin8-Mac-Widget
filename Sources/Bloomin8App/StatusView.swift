@@ -111,6 +111,7 @@ struct StatusView: View {
                 if let visible = visiblePhotos, visible != people.photosScanned {
                     line("Hidden by a lock right now", "\(people.photosScanned - visible)", symbol: "lock")
                 }
+                if let today = people.personOfTheDay()?.name { line("Person of the day", today, symbol: "calendar") }
                 line("People found", "\(people.people.count) (\(people.people.filter { $0.name != nil }.count) named)", symbol: "person.2")
                 if !people.suggestions.isEmpty { line("Suggestions waiting", "\(people.suggestions.count)", symbol: "questionmark.circle") }
                 let privateCount = people.people.filter(\.isPrivate).count
