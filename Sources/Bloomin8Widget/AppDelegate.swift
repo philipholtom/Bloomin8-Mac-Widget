@@ -158,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       c.sourceID != ScheduledContent.onThisDayPhotosSourceID,
                       // Photos of a person come from the app's face catalog.
                       c.sourceID != ScheduledContent.personPhotoSourceID,
+                      c.sourceID != ScheduledContent.personOfTheDaySourceID,
                       c.sourceID != ScheduledContent.favoritesSourceID,
                       // Calendar access is granted per app; without it here, leave the agenda to the app.
                       (c.sourceID != AgendaSource.sourceID && c.sourceID != MorningDashboardSource.sourceID) || AgendaCalendars.isAuthorized else { return nil }

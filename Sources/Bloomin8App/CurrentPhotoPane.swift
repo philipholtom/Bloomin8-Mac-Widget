@@ -304,6 +304,8 @@ struct CurrentPhotoPane: View {
             } else if content.sourceID == ScheduledContent.personPhotoSourceID {
                 let first = PeopleModel.shared.displayName(of: content.personID) ?? "a person"
                 title = "Photo of " + first + (PeopleModel.shared.displayName(of: content.otherPersonID).map { " & " + $0 } ?? "")
+            } else if content.sourceID == ScheduledContent.personOfTheDaySourceID {
+                title = "Person of the day" + (PeopleModel.shared.personOfTheDay()?.name.map { " (\($0))" } ?? "")
             } else {
                 title = (source?.displayName ?? "Generated picture") + suffix
             }

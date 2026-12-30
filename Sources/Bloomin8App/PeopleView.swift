@@ -487,6 +487,14 @@ final class PeopleModel: ObservableObject {
         return false
     }
 
+    /// Today's person: everyone named and not private takes a turn, one per day, in a fixed order.
+    func personOfTheDay(on date: Date = Date()) -> PersonSummary? {
+        let eligible = people.filter { $0.name != nil && !$0.isPrivate }.sorted { $0.id < $1.id }
+        guard !eligible.isEmpty else { return nil }
+        let day = Calendar.current.ordinality(of: .day, in: .era, for: date) ?? 0
+        return eligible[day % eligible.count]
+    }
+
     /// Names for choosing a person in a menu.
     func displayName(of id: Int64?) -> String? {
         guard let id else { return nil }
