@@ -1,0 +1,12 @@
+Face models bundled with Bloomin8 Mac (People feature). Both run only on this Mac.
+
+YuNet (face detection), face_detection_yunet_2023mar.onnx
+  OpenCV Zoo, https://huggingface.co/opencv/face_detection_yunet
+  Licence: MIT. Wei Wu, Hanyang Peng, Shiqi Yu, "YuNet: A Tiny Millisecond-level Face Detector",
+  Machine Intelligence Research 20, 656-665 (2023).
+
+SFace (face recognition), face_recognition_sface_2021dec.onnx
+  OpenCV Zoo, https://huggingface.co/opencv/face_recognition_sface
+  Licence: Apache-2.0. Contributed by Yaoyao Zhong; ONNX conversion by Chengrui Wang.
+
+ONNX Runtime 1.32.0 (runs the models): Microsoft, MIT licence. See onnxruntime-LICENSE.txt.

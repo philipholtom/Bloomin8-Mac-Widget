@@ -66,6 +66,8 @@ struct RootView: View {
         .toolbar { toolbarContent }
         .navigationTitle(activeSource.title)
         .task {
+            PeopleModel.shared.installFrameHook(settings: settings)
+            PeopleModel.shared.trackLocks(settings: settings, controller: controller)
             guard !settings.deviceIP.isEmpty else {
                 showSettings = true
                 return
@@ -166,8 +168,13 @@ struct RootView: View {
             PlaylistsView(settings: settings, controller: controller)
         case .messageCard:
             MessageCardView(settings: settings, controller: controller)
+        case .people:
+            PeopleView(settings: settings, controller: controller)
         case .recentlyShown:
             RecentlyShownView(settings: settings, controller: controller)
+        case .status:
+            StatusView(settings: settings, controller: controller,
+                       scheduledContentManager: scheduledContentManager, scheduledSendManager: scheduledSendManager)
         default:
             HSplitView {
                 LibraryGrid(
@@ -362,7 +369,7 @@ struct RootView: View {
 
     private var isGridSource: Bool {
         switch activeSource {
-        case .currentPhoto, .recentlyShown, .generated, .museumCards, .playlists, .messageCard: return false
+        case .currentPhoto, .recentlyShown, .status, .generated, .museumCards, .playlists, .messageCard, .people: return false
         default: return true
         }
     }

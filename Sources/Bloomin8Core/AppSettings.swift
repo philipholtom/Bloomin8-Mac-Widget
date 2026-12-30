@@ -354,8 +354,8 @@ public final class AppSettings: ObservableObject {
     /// Keys: localFolder, browseFiles, museumCards, favorites, applePhotos.
     /// Defaults to the four local-file ones (the original behaviour); Apple
     /// Photos is opt-in. One password and one unlock cover all of them.
-    public static let lockableSourceKeys = ["localFolder", "browseFiles", "museumCards", "favorites", "applePhotos"]
-    public static let defaultLockedSources: Set<String> = ["localFolder", "browseFiles", "museumCards", "favorites"]
+    public static let lockableSourceKeys = ["localFolder", "browseFiles", "museumCards", "favorites", "applePhotos", "people"]
+    public static let defaultLockedSources: Set<String> = ["localFolder", "browseFiles", "museumCards", "favorites", "people"]
     @Published public var lockedSources: Set<String> {
         didSet { defaults.set(Array(lockedSources).sorted(), forKey: "lockedSources") }
     }
@@ -512,7 +512,15 @@ public final class AppSettings: ObservableObject {
         randomFolderPath = defaults.string(forKey: "randomFolderPath") ?? ""
         browseFilesRootPath = defaults.string(forKey: "browseFilesRootPath") ?? ""
         localFolderLocked = defaults.bool(forKey: "localFolderLocked")
-        lockedSources = (defaults.stringArray(forKey: "lockedSources")).map(Set.init) ?? Self.defaultLockedSources
+        var storedLocks = (defaults.stringArray(forKey: "lockedSources")).map(Set.init) ?? Self.defaultLockedSources
+        // People used to share the Local Folder's lock; it now has its own tick box. Keep it
+        // locked for anyone whose Local Folder was locked, once.
+        if !defaults.bool(forKey: "peopleLockMigrated") {
+            if storedLocks.contains("localFolder") { storedLocks.insert("people") }
+            defaults.set(true, forKey: "peopleLockMigrated")
+            defaults.set(Array(storedLocks).sorted(), forKey: "lockedSources")
+        }
+        lockedSources = storedLocks
         if let fromStore = SecretStore.read(account: Self.localFolderPasswordAccount) {
             Self.log.notice("localFolderPasswordHash: read from the secret store")
             localFolderPasswordHash = fromStore

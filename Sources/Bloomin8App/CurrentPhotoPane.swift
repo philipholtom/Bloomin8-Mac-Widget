@@ -296,9 +296,17 @@ struct CurrentPhotoPane: View {
         if let content = settings.scheduledContent, content.isEnabled, let next = scheduledContentManager.nextFireDate {
             let source = ContentSources.all.first(where: { $0.id == content.sourceID })
             let suffix = (content.useToday && source is TodayContentSource) ? " (today's)" : ""
-            let title = content.sourceID == ScheduledContent.onThisDayPhotosSourceID
-                ? "On this day (Photos)"
-                : (source?.displayName ?? "Generated picture") + suffix
+            let title: String
+            if content.sourceID == ScheduledContent.onThisDayPhotosSourceID {
+                title = "On this day (Photos)"
+            } else if content.sourceID == ScheduledContent.favoritesSourceID {
+                title = "A random Favourite"
+            } else if content.sourceID == ScheduledContent.personPhotoSourceID {
+                let first = PeopleModel.shared.displayName(of: content.personID) ?? "a person"
+                title = "Photo of " + first + (PeopleModel.shared.displayName(of: content.otherPersonID).map { " & " + $0 } ?? "")
+            } else {
+                title = (source?.displayName ?? "Generated picture") + suffix
+            }
             rows.append(ScheduleRow(id: "content", symbol: "sparkles", title: title, when: Self.describe(next)))
         }
         if let send = settings.scheduledSend, send.isEnabled, let next = scheduledSendManager.nextFireDate {

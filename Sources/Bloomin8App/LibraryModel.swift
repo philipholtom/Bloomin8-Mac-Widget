@@ -9,6 +9,7 @@ import os
 enum LibrarySource: Hashable {
     case currentPhoto
     case recentlyShown
+    case status
     case localFolder
     case browseFiles
     case museumCards
@@ -17,6 +18,7 @@ enum LibrarySource: Hashable {
     case generated
     case playlists
     case messageCard
+    case people
     case gallery(String)
 
     /// Key into `AppSettings.lockedSources`, for sources that can be locked.
@@ -27,16 +29,18 @@ enum LibrarySource: Hashable {
         case .museumCards: return "museumCards"
         case .favorites: return "favorites"
         case .applePhotos: return "applePhotos"
+        case .people: return "people"
         default: return nil
         }
     }
 
-    static let lockableSources: [LibrarySource] = [.localFolder, .browseFiles, .museumCards, .favorites, .applePhotos]
+    static let lockableSources: [LibrarySource] = [.localFolder, .browseFiles, .museumCards, .favorites, .people, .applePhotos]
 
     var title: String {
         switch self {
         case .currentPhoto: return "On the Frame"
         case .recentlyShown: return "Recently Shown"
+        case .status: return "Status"
         case .localFolder: return "Local Folder"
         case .browseFiles: return "Browse Files"
         case .museumCards: return "Museum Cards"
@@ -45,6 +49,7 @@ enum LibrarySource: Hashable {
         case .generated: return "Generated"
         case .playlists: return "Playlists"
         case .messageCard: return "Message & QR"
+        case .people: return "People"
         case .gallery(let name): return name
         }
     }
@@ -53,6 +58,7 @@ enum LibrarySource: Hashable {
         switch self {
         case .currentPhoto: return "photo.on.rectangle.angled"
         case .recentlyShown: return "clock.arrow.circlepath"
+        case .status: return "gauge.with.dots.needle.33percent"
         case .localFolder: return "folder"
         case .browseFiles: return "folder.fill"
         case .museumCards: return "text.below.photo"
@@ -61,6 +67,7 @@ enum LibrarySource: Hashable {
         case .generated: return "sparkles"
         case .playlists: return "list.bullet.rectangle"
         case .messageCard: return "qrcode"
+        case .people: return "person.2"
         case .gallery: return "rectangle.stack"
         }
     }
@@ -224,7 +231,7 @@ final class LibraryModel: ObservableObject {
         isLoadingMore = false
 
         switch source {
-        case .currentPhoto, .recentlyShown, .generated, .browseFiles, .museumCards, .playlists, .messageCard:
+        case .currentPhoto, .recentlyShown, .status, .generated, .browseFiles, .museumCards, .playlists, .messageCard, .people:
             // .browseFiles has its own view (FileBrowserView) with its own
             // folder-navigation state — it never routes through this grid.
             items = []

@@ -11,12 +11,14 @@ struct LibraryGrid: View {
     /// A video the user tapped, awaiting the frame-picker sheet. Videos
     /// aren't sent directly — there's no single "the" frame to upload — so a
     /// tap here bypasses `library.selection`/Send entirely.
+    @State private var confirmClearFavorites = false
     @State private var videoForFramePicker: LibraryItem?
     /// Items awaiting the "delete from frame" confirmation — non-nil shows
     /// the alert. A destructive, one-way action on the device, so it's
     /// confirmed regardless of whether it's one image or a whole selection.
     @State private var pendingDeletion: [LibraryItem]?
     @State private var pendingMove: [LibraryItem]?
+    @State private var inspectTarget: InspectTarget?
     @State private var cropTarget: LibraryItem?
     @State private var isDropTargeted = false
     @State private var showPhotosPicker = false
@@ -53,6 +55,9 @@ struct LibraryGrid: View {
         .safeAreaInset(edge: .bottom) { countBar }
         .sheet(isPresented: $showPhotosPicker) {
             LocalFolderCandidatePickerSheet(controller: controller, source: photosPickerSource)
+        }
+        .sheet(item: $inspectTarget) { target in
+            InspectFacesSheet(target: target)
         }
         .sheet(item: $videoForFramePicker) { item in
             if let url = item.url {
@@ -199,6 +204,13 @@ struct LibraryGrid: View {
                         .padding(.horizontal, 12)
                     } header: {
                         Text(group.label)
+                            .contextMenu {
+                                Button("Find Faces in This Folder") {
+                                    PeopleModel.shared.scanFolder(URL(fileURLWithPath: group.id, isDirectory: true))
+                                    controller.statusText = "Finding faces in “\(group.label)”. Progress is on the People screen."
+                                }
+                                .disabled(!PeopleModel.shared.isSupported)
+                            }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 12)
@@ -253,6 +265,9 @@ struct LibraryGrid: View {
             Button("Send to Frame") { send(item) }
             if item.url != nil {
                 Button("Crop & Send…") { cropTarget = item }
+            }
+            if (item.url != nil || item.devicePath != nil) && PeopleModel.shared.isSupported {
+                Button("Inspect Faces…") { inspectFaces(item) }
             }
         }
 
@@ -315,6 +330,22 @@ struct LibraryGrid: View {
         }
     }
 
+    private func inspectFaces(_ item: LibraryItem) {
+        if let url = item.url {
+            inspectTarget = PeopleModel.shared.target(for: url, settings: settings)
+        } else if let path = item.devicePath {
+            Task {
+                controller.statusText = "Fetching the picture from the frame…"
+                if let target = await PeopleModel.shared.frameTarget(devicePath: path, controller: controller) {
+                    controller.statusText = ""
+                    inspectTarget = target
+                } else {
+                    controller.statusText = "Couldn't get that picture from the frame."
+                }
+            }
+        }
+    }
+
     private func send(_ item: LibraryItem) {
         Task {
             if let url = item.url {
@@ -357,6 +388,7 @@ struct LibraryGrid: View {
                 }
             }
             guard !urls.isEmpty else { return }
+            PeopleModel.shared.enqueueDropped(urls)
             await controller.uploadPhotos(urls: urls, gallery: galleryName)
             library.load(.gallery(galleryName))
         }
@@ -419,10 +451,24 @@ struct LibraryGrid: View {
                 .help(library.currentSource == .favorites ? "Back to the order you favourited them in" : "Back to folder order")
             }
             Spacer()
+            if library.currentSource == .favorites, !settings.favoriteImagePaths.isEmpty {
+                Text("\(settings.favoriteImagePaths.count) favourites").font(.caption).foregroundStyle(.secondary)
+                Button(role: .destructive) { confirmClearFavorites = true } label: {
+                    Label("Clear Favourites…", systemImage: "star.slash")
+                }
+                .help("Remove every photo from Favourites. The photos themselves aren't touched.")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(.bar)
+        .confirmationDialog("Clear all favourites?", isPresented: $confirmClearFavorites) {
+            Button("Clear \(settings.favoriteImagePaths.count) Favourites", role: .destructive) {
+                settings.favoriteImagePaths = []
+            }
+        } message: {
+            Text("They're only removed from the Favourites list. The photos stay where they are.")
+        }
     }
 
     // MARK: - Apple Photos header

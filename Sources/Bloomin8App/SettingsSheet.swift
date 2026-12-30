@@ -116,6 +116,17 @@ struct SettingsSheet: View {
                         Toggle("Crop landscape photos to fill the frame", isOn: $settings.cropLandscapePhotos)
                         InfoButton("Off: a landscape photo shows in full, with black bars above and below. On: it's cropped and centered to fill the screen. Portrait photos aren't affected.")
                     }
+                    HStack {
+                        Toggle("Avoid photos shown recently when picking at random", isOn: Binding(get: { RecentPicks.isOn }, set: { RecentPicks.isOn = $0 }))
+                        InfoButton("Random picks from the Local Folder, Favourites and People skip the last ~300 photos shown, unless that would leave too few to choose from.")
+                        Spacer()
+                        Button("Forget Recent") { RecentPicks.clear() }
+                    }
+                    if settings.cropLandscapePhotos && PeopleModel.shared.isSupported {
+                        Toggle("Keep people's faces in view when cropping", isOn: Binding(get: { FaceFocus.isOn }, set: { FaceFocus.isOn = $0 }))
+                        Text("Uses the faces found on the People screen; photos without scanned faces are cropped from the middle.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
 
                     HStack {
                         Text("Thumbnail cache")
@@ -169,6 +180,9 @@ struct SettingsSheet: View {
                     }
                 }
                     case .automation:
+                Section("Quiet Hours") {
+                    QuietHoursSection()
+                }
                 Section("Automatic Random Photo · \(activeProfileName)") {
                     autoRandomSection
                 }
@@ -697,6 +711,14 @@ struct SettingsSheet: View {
                 }
                 Divider()
                 Text("Apple Photos — on this day").tag(ScheduledContent.onThisDayPhotosSourceID)
+                Text("A random Favourite").tag(ScheduledContent.favoritesSourceID)
+                if PeopleModel.shared.isSupported {
+                    Text("A photo of a person (People)").tag(ScheduledContent.personPhotoSourceID)
+                }
+            }
+
+            if schedule.sourceID == ScheduledContent.personPhotoSourceID {
+                SchedulePersonPicker(settings: settings, controller: controller)
             }
 
             if ContentSources.all.first(where: { $0.id == schedule.sourceID }) is TodayContentSource {
@@ -1319,6 +1341,36 @@ struct InfoButton: View {
                 .font(.callout)
                 .frame(width: 260, alignment: .leading)
                 .padding(12)
+        }
+    }
+}
+
+
+/// When nothing runs by itself. Applies to every frame and to the menu-bar widget too.
+struct QuietHoursSection: View {
+    @State private var isOn = QuietHours.isOn
+    @State private var start = QuietHoursSection.date(QuietHours.startMinute)
+    @State private var end = QuietHoursSection.date(QuietHours.endMinute)
+
+    static func date(_ minutes: Int) -> Date {
+        Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date()
+    }
+    private func minutes(_ date: Date) -> Int {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+    }
+
+    var body: some View {
+        HStack {
+            Toggle("Don't send anything by itself during quiet hours", isOn: $isOn)
+                .onChange(of: isOn) { value in QuietHours.isOn = value }
+            InfoButton("Scheduled sends, scheduled content and the automatic random photo skip anything due in this window, so the frame doesn't wake at night. A schedule due during quiet hours is skipped, not saved for later; the hourly random photo simply carries on when they end. Buttons you press yourself always work.")
+        }
+        if isOn {
+            DatePicker("From", selection: $start, displayedComponents: .hourAndMinute)
+                .onChange(of: start) { value in QuietHours.startMinute = minutes(value) }
+            DatePicker("Until", selection: $end, displayedComponents: .hourAndMinute)
+                .onChange(of: end) { value in QuietHours.endMinute = minutes(value) }
         }
     }
 }

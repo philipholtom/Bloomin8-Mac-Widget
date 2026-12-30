@@ -121,6 +121,11 @@ public actor DeviceThumbnailStore {
     /// growing unbounded across a large library browsed over many sessions.
     private static let maxDiskCacheBytes = 200 * 1024 * 1024
 
+    /// Called with the whole picture each time one is fetched from the frame for a
+    /// thumbnail, so another part of the app can make use of a download that has already
+    /// happened. Set once at launch; runs on a background thread.
+    public nonisolated(unsafe) static var onFullPictureFetched: (@Sendable (_ ip: String, _ path: String, _ data: Data) -> Void)?
+
     public init() {}
 
     public func thumbnail(ip: String, path: String, maxPixelSize: Int = 320) async -> NSImage? {
@@ -141,6 +146,7 @@ public actor DeviceThumbnailStore {
                 guard let data = try? await client.fetchImageData(ip: ip, path: path),
                       let image = frameDisplayImage(data: data, path: path, maxPixelSize: maxPixelSize)
                 else { return nil }
+                Self.onFullPictureFetched?(ip, path, data)
                 if let thumbnailData = ImageCanvas.jpegData(image, quality: 0.8) {
                     try? thumbnailData.write(to: diskURL)
                     Self.evictOldestIfOverBudget()

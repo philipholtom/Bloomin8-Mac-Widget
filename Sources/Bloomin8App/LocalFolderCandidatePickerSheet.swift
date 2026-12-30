@@ -23,6 +23,8 @@ struct LocalFolderCandidatePickerSheet: View {
         case photosAlbum(id: String?, title: String)
         /// Photos taken on today's date in earlier years.
         case photosOnThisDay
+        /// Photos of one person, from the People screen.
+        case people([URL], name: String)
 
         var title: String {
             switch self {
@@ -31,6 +33,7 @@ struct LocalFolderCandidatePickerSheet: View {
             case .folder(let url): return "Random from '\(url.lastPathComponent)'"
             case .photosAlbum(_, let title): return "Random from \(title)"
             case .photosOnThisDay: return "On this day"
+            case .people(let urls, let name): return urls.count == 1 ? "Preview of this photo of \(name)" : "Random photo of \(name)"
             }
         }
     }
@@ -275,6 +278,7 @@ struct LocalFolderCandidatePickerSheet: View {
         case .localFolder: controller.prepareLocalFolderCandidate()
         case .favorites: controller.prepareFavoritesCandidate()
         case .folder(let url): controller.prepareCandidate(fromFolder: url)
+        case .people(let urls, let name): controller.prepareCandidates(from: urls, emptyMessage: "No photos of \(name) could be read.")
         case .photosAlbum, .photosOnThisDay: await preparePhotos()
         }
         let deadline = Date().addingTimeInterval(15)

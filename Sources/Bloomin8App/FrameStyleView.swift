@@ -39,6 +39,10 @@ struct FrameStyleView: View {
                     Toggle("Caption under the photo", isOn: $settings.frameStyle.caption)
                     Text("Its title and date, when the photo has them. Photos without either get a plain edge.")
                         .font(.caption2).foregroundStyle(.secondary)
+                    Toggle("Names of the people in the photo", isOn: $settings.frameStyle.names)
+                        .disabled(!settings.frameStyle.caption)
+                    Text("From People — only people you've named, in photos from your Mac. Needs “Caption under the photo” on.")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
 
