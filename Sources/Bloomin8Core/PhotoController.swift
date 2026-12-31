@@ -35,7 +35,10 @@ public final class PhotoController: ObservableObject {
     @Published public var statusText: String = ""
     @Published public var isBusy: Bool = false
     /// Tabs unlocked this app session (in-memory only — re-locks on relaunch).
-    @Published public var unlockedTabIDs: Set<UUID> = []
+    @Published public var unlockedTabIDs: Set<UUID> = [] {
+        // Guest mode: nothing can be unlocked.
+        didSet { if settings.isGuestMode, !unlockedTabIDs.isEmpty { unlockedTabIDs = [] } }
+    }
     /// Whether the shared Local Folder / Favorites password has been entered
     /// this app session (in-memory only — re-locks on relaunch, same as
     /// `unlockedTabIDs`). One password gates both, since they're really the
@@ -44,7 +47,19 @@ public final class PhotoController: ObservableObject {
     /// `settings.localFolderLocked`/`localFolderPasswordHash` too, but only
     /// gates its own Local Folder tab; this doesn't reach into the widget's
     /// separate per-process unlock state, same as tab unlocking doesn't.
-    @Published public var isLocalFolderUnlocked: Bool = false
+    @Published public var isLocalFolderUnlocked: Bool = false {
+        didSet { if settings.isGuestMode, isLocalFolderUnlocked { isLocalFolderUnlocked = false } }
+    }
+
+    /// Starts Guest mode until `date` (`.distantFuture` = until turned off) and locks everything
+    /// again right away, or ends it with nil.
+    public func setGuestMode(until date: Date?) {
+        settings.guestModeUntil = date
+        if date != nil {
+            isLocalFolderUnlocked = false
+            unlockedTabIDs = []
+        }
+    }
     /// Whether locked tabs are currently shown in the tab bar at all — off by
     /// default so they don't appear to a casual viewer of the popover, toggled
     /// with a keyboard shortcut, and reset to hidden whenever the popover
@@ -400,6 +415,7 @@ public final class PhotoController: ObservableObject {
 
     @discardableResult
     public func unlock(tab: GalleryTab, password: String) -> Bool {
+        guard !settings.isGuestMode else { return false }
         guard let hash = tab.passwordHash else {
             unlockedTabIDs.insert(tab.id)
             return true
@@ -1775,8 +1791,8 @@ public final class PhotoController: ObservableObject {
         // Same gate as browsing Local Folder itself — this button reaches
         // the same content from the Frame pane, so it shouldn't offer a
         // side door around the lock just because it lives elsewhere in the UI.
-        guard !settings.localFolderLocked || isLocalFolderUnlocked else {
-            statusText = "Local Folder is locked."
+        guard (!settings.localFolderLocked || isLocalFolderUnlocked), !settings.isGuestMode else {
+            statusText = settings.isGuestMode ? "Guest mode is on." : "Local Folder is locked."
             return
         }
         let folderURL = URL(fileURLWithPath: folderPath, isDirectory: true)

@@ -26,6 +26,10 @@ struct LockedGalleryPrompt: View {
                 .foregroundStyle(.secondary)
             Text("'\(tab.name)' is locked")
                 .font(.headline)
+            if controller.settings.isGuestMode {
+                Text("Guest mode is on, so this can't be unlocked until it ends.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
 
             if offerTouchID {
                 Button {

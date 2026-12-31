@@ -23,8 +23,12 @@ struct LockedLocalFolderPrompt: View {
             Image(systemName: "lock.fill")
                 .font(.system(size: 34))
                 .foregroundStyle(.secondary)
-            Text("Your photos are locked")
+            Text(settings.isGuestMode ? "Hidden while Guest mode is on" : "Your photos are locked")
                 .font(.headline)
+            if settings.isGuestMode {
+                Text("End Guest mode from the Guest button in the toolbar to see these again.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
 
             if offerTouchID {
                 Button {

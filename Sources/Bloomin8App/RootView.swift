@@ -17,6 +17,7 @@ struct RootView: View {
 
     @State private var source: LibrarySource? = .currentPhoto
     @State private var showSettings = false
+    @State private var showGuest = false
     @State private var showLogs = false
     @State private var showActivity = false
     @State private var showSendRemotely = false
@@ -63,6 +64,12 @@ struct RootView: View {
                 // that reads as "grey" here.
                 .background(Color(nsColor: .textBackgroundColor))
         }
+        .overlay {
+            // A red frame around the whole window while anything private is unlocked.
+            if anythingUnlocked {
+                Rectangle().strokeBorder(Color.red, lineWidth: 4).allowsHitTesting(false)
+            }
+        }
         .toolbar { toolbarContent }
         .navigationTitle(activeSource.title)
         .task {
@@ -92,6 +99,9 @@ struct RootView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(settings: settings, controller: controller, scheduledSendManager: scheduledSendManager, scheduledContentManager: scheduledContentManager, photosMirrorManager: photosMirrorManager)
+        }
+        .sheet(isPresented: $showGuest) {
+            GuestModeSheet(settings: settings, controller: controller)
         }
         .sheet(isPresented: $showLogs) {
             DeviceLogsView(settings: settings)
@@ -202,9 +212,30 @@ struct RootView: View {
         settings.lockedTab(for: name, unlockedTabIDs: controller.unlockedTabIDs)
     }
 
+    /// Whether any locked source or gallery group is open right now.
+    private var anythingUnlocked: Bool {
+        (settings.localFolderLocked && controller.isLocalFolderUnlocked)
+            || settings.tabs.contains { $0.isLocked && controller.unlockedTabIDs.contains($0.id) }
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup {
+            if anythingUnlocked {
+                Button {
+                    controller.isLocalFolderUnlocked = false
+                    controller.unlockedTabIDs = []
+                } label: {
+                    ToolbarLabel(title: "Lock Now", systemImage: "lock.open.fill").foregroundStyle(.red)
+                }
+                .help("Private photos are unlocked (red border). Click to lock everything again.")
+            }
+            Button { showGuest = true } label: {
+                ToolbarLabel(title: "Guest", systemImage: settings.isGuestMode ? "person.2.fill" : "person.2")
+                    .foregroundStyle(settings.isGuestMode ? Color.orange : Color.primary)
+            }
+            .help(settings.isGuestMode ? "Guest mode is on — click to see or end it" : "Hide everything personal while visitors are around")
+
             if controller.isBusy {
                 ProgressView().controlSize(.small)
             }
