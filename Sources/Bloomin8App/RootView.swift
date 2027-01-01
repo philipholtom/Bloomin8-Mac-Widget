@@ -18,6 +18,7 @@ struct RootView: View {
     @State private var source: LibrarySource? = .currentPhoto
     @State private var showSettings = false
     @State private var showGuest = false
+    @State private var unlockedSince: Date?
     @State private var showLogs = false
     @State private var showActivity = false
     @State private var showSendRemotely = false
@@ -44,6 +45,8 @@ struct RootView: View {
         // place. Replacing NavigationSplitView's sidebar column (newer and
         // more complex than the long-stable HSplitView already used for the
         // grid/inspector split below) with HSplitView here resolved it.
+        VStack(spacing: 0) {
+            if anythingUnlocked { unlockedBanner }
         HSplitView {
             Sidebar(settings: settings, controller: controller, source: $source, onUpload: uploadPhotos(to:), onBackup: { name in
                 backupRequest = BackupRequest(preselected: name.map { [$0] })
@@ -64,12 +67,8 @@ struct RootView: View {
                 // that reads as "grey" here.
                 .background(Color(nsColor: .textBackgroundColor))
         }
-        .overlay {
-            // A red frame around the whole window while anything private is unlocked.
-            if anythingUnlocked {
-                Rectangle().strokeBorder(Color.red, lineWidth: 4).allowsHitTesting(false)
-            }
         }
+        .onChange(of: anythingUnlocked) { unlocked in unlockedSince = unlocked ? Date() : nil }
         .toolbar { toolbarContent }
         .navigationTitle(activeSource.title)
         .task {
@@ -210,6 +209,35 @@ struct RootView: View {
     /// view needs to re-evaluate on every render, not just once per click.
     private func lockedGalleryTab(_ name: String) -> GalleryTab? {
         settings.lockedTab(for: name, unlockedTabIDs: controller.unlockedTabIDs)
+    }
+
+    /// A slim red strip under the toolbar while anything private is unlocked.
+    private var unlockedBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "lock.open.fill")
+            Text("Private photos unlocked").fontWeight(.semibold)
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                if let since = unlockedSince {
+                    let minutes = Int(context.date.timeIntervalSince(since) / 60)
+                    Text(minutes < 1 ? "· just now" : "· for \(minutes) min").opacity(0.85)
+                }
+            }
+            Spacer()
+            Button("Lock Now") {
+                controller.isLocalFolderUnlocked = false
+                controller.unlockedTabIDs = []
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 8).padding(.vertical, 1)
+            .background(Capsule().fill(Color.white.opacity(0.22)))
+        }
+        .font(.caption)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12)
+        .frame(height: 22)
+        .frame(maxWidth: .infinity)
+        .background(Color.red)
+        .onAppear { if unlockedSince == nil { unlockedSince = Date() } }
     }
 
     /// Whether any locked source or gallery group is open right now.
