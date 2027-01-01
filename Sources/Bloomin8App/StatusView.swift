@@ -19,6 +19,8 @@ struct StatusView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Status").font(.title2.bold())
+                HealthCheckBox(settings: settings, controller: controller,
+                               contentNext: scheduledContentManager.nextFireDate, sendNext: scheduledSendManager.nextFireDate)
                 frameBox
                 scheduleBox
                 if people.isSupported { peopleBox }
@@ -59,6 +61,7 @@ struct StatusView: View {
         GroupBox("Frame · \(frameName)") {
             VStack(spacing: 6) {
                 line("Address", settings.deviceIP.isEmpty ? "Not set" : settings.deviceIP, symbol: "wifi")
+                if settings.isGuestMode { line("Guest mode", settings.guestModeUntil == .distantFuture ? "On" : "Until " + (settings.guestModeUntil?.formatted(date: .omitted, time: .shortened) ?? ""), symbol: "person.2.fill") }
                 line("Awake", controller.isDeviceAwake.map { $0 ? "Yes" : "Asleep" } ?? "Unknown", symbol: "moon.zzz")
                 if let percent = controller.batteryPercent {
                     line("Battery", "\(percent)%", symbol: "battery.75percent")

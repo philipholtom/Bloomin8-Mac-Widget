@@ -50,7 +50,14 @@ final class ScheduledContentManager: ObservableObject {
     /// Settings. A photo from Photos "on this day" is handled here because
     /// only the windowed app has the Photos access; everything else is a
     /// generated picture and goes through the controller.
-    func run(_ schedule: ScheduledContent) async {
+    func run(_ original: ScheduledContent) async {
+        var schedule = original
+        // Guest mode: anything personal is swapped for the chosen non-personal picture.
+        if settings.isGuestMode, Self.isPersonal(schedule.sourceID) {
+            schedule.sourceID = settings.guestFallbackSourceID
+            schedule.useToday = true
+            controller.logActivity("Guest mode: showing \(ContentSources.all.first { $0.id == schedule.sourceID }?.displayName ?? "a different picture") instead", success: true)
+        }
         if schedule.sourceID == ScheduledContent.onThisDayPhotosSourceID {
             await sendOnThisDayPhoto()
         } else if schedule.sourceID == ScheduledContent.favoritesSourceID {
@@ -72,6 +79,12 @@ final class ScheduledContentManager: ObservableObject {
         } else {
             await controller.fireScheduledContent(schedule)
         }
+    }
+
+    /// Sources that show the user's own photos, calendar or dates.
+    static func isPersonal(_ sourceID: String) -> Bool {
+        [ScheduledContent.onThisDayPhotosSourceID, ScheduledContent.favoritesSourceID, ScheduledContent.personPhotoSourceID,
+         ScheduledContent.personOfTheDaySourceID, AgendaSource.sourceID, MorningDashboardSource.sourceID, "countdown"].contains(sourceID)
     }
 
     private func sendRandomFavourite() async {

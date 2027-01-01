@@ -362,7 +362,38 @@ public final class AppSettings: ObservableObject {
 
     /// Whether this source is behind the password (ignoring whether it has been unlocked this session).
     public func isSourceLocked(_ key: String) -> Bool {
-        localFolderLocked && lockedSources.contains(key)
+        // Guest mode treats every personal source as locked, password or not.
+        if isGuestMode, Self.lockableSourceKeys.contains(key) { return true }
+        return localFolderLocked && lockedSources.contains(key)
+    }
+
+    /// When Guest mode ends (distantFuture = until turned off). While it's on, every personal source
+    /// is hidden and can't be unlocked, and scheduled pictures of people etc. are swapped for
+    /// `guestFallbackSourceID`. Mac-wide, and only the windowed app acts on it.
+    @Published public var guestModeUntil: Date? {
+        didSet {
+            if let until = guestModeUntil { defaults.set(until.timeIntervalSince1970, forKey: "guestModeUntil") }
+            else { defaults.removeObject(forKey: "guestModeUntil") }
+            armGuestExpiry()
+        }
+    }
+    public var isGuestMode: Bool { guestModeUntil.map { $0 > Date() } ?? false }
+
+    /// What scheduled pictures show instead of personal ones during Guest mode (a `ContentSource.id`).
+    @Published public var guestFallbackSourceID: String {
+        didSet { defaults.set(guestFallbackSourceID, forKey: "guestFallbackSourceID") }
+    }
+
+    private var guestExpiryTask: Task<Void, Never>?
+    private func armGuestExpiry() {
+        guestExpiryTask?.cancel()
+        guard let until = guestModeUntil, until != .distantFuture else { return }
+        guestExpiryTask = Task { @MainActor [weak self] in
+            let wait = until.timeIntervalSinceNow
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            guard !Task.isCancelled, let self, self.guestModeUntil == until else { return }
+            self.guestModeUntil = nil
+        }
     }
 
     /// Hash of the Local Folder password (nil if not locked). Lives in
@@ -512,6 +543,10 @@ public final class AppSettings: ObservableObject {
         randomFolderPath = defaults.string(forKey: "randomFolderPath") ?? ""
         browseFilesRootPath = defaults.string(forKey: "browseFilesRootPath") ?? ""
         localFolderLocked = defaults.bool(forKey: "localFolderLocked")
+        let storedGuest = defaults.object(forKey: "guestModeUntil") != nil
+            ? Date(timeIntervalSince1970: defaults.double(forKey: "guestModeUntil")) : nil
+        guestModeUntil = (storedGuest ?? .distantPast) > Date() ? storedGuest : nil
+        guestFallbackSourceID = defaults.string(forKey: "guestFallbackSourceID") ?? "apod"
         var storedLocks = (defaults.stringArray(forKey: "lockedSources")).map(Set.init) ?? Self.defaultLockedSources
         // People used to share the Local Folder's lock; it now has its own tick box. Keep it
         // locked for anyone whose Local Folder was locked, once.
@@ -558,6 +593,7 @@ public final class AppSettings: ObservableObject {
             defaults.set(data, forKey: "frameProfiles")
         }
         defaults.set(activeFrameProfileID.uuidString, forKey: "activeFrameProfileID")
+        armGuestExpiry()
     }
 
     /// Fixed id for the one profile created by migrating pre-multi-frame
